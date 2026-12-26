@@ -5,7 +5,7 @@ mkdir -p "$NK_DATA/../home"
 cd "$NK_RELEASE" || exit 1
 PY="$NK_RELEASE/.venv/bin/python"
 E=(env -i HOME="$NK_DATA/../home" PATH="$PATH" LANG=C.UTF-8 TZ="${TZ:-UTC}")
-"${E[@]}" "$PY" "$D/fakes.py" "$NK_PORT" & F=$!
+"${E[@]}" HERMES_HOME="$NK_DATA" "$PY" "$D/fakes.py" "$NK_PORT" & F=$!
 "${E[@]}" HERMES_HOME="$NK_DATA" "$PY" hermes gateway run & G=$!
 trap 'kill -TERM $G 2>/dev/null; wait $G; kill $F 2>/dev/null; exit 0' TERM INT
 wait $G; code=$?; kill $F 2>/dev/null; exit $code

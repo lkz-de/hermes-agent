@@ -33,6 +33,8 @@ duty_test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASH
 copy_exclude = ["logs", "cache", "audio_cache", "image_cache", "installs", "runtime", "backups", "node_modules",
                 "*.lock", "*.sock", "*.pid", "checkpoints"]
 
+guard_files = ["auth*.json", "config.yaml", ".env", "cron/jobs.json", "memories/*", "SOUL.md", "sessions/*", "pairing/*"]
+
 [limits]
 start_timeout = 90
 soak_seconds = 10

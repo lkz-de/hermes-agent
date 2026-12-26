@@ -34,6 +34,7 @@ class Config:
     duty_dir: Path | None = None    # duty/<patch>/… : tests of what each patch is for
     duty_test: str = ""             # runs the files in $NK_TESTS from the duty folder
     # data
+    guard_files: list[str] = field(default_factory=lambda: ["*"])   # files other than databases that must survive
     ignore_tables: list[str] = field(default_factory=list)
     copy_exclude: list[str] = field(default_factory=lambda: ["logs", "cache", "*.lock", "*.sock", "*.pid"])
     # resolver

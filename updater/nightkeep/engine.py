@@ -373,6 +373,10 @@ class Engine:
             self.repo.git("checkout", "-q", "--force", target, cwd=pure.path)
             self.repo.git("clean", "-qfd", cwd=pure.path)
 
+    def compare(self, old: Path, new: Path) -> dict[str, int]:
+        c = self.cfg
+        return data.compare(old, new, c.copy_exclude, c.ignore_tables, c.guard_files)
+
     # -- rehearsal ------------------------------------------------------------
     def normal_changes(self) -> dict[str, int]:
         """What the version running today changes by itself on a copy. Kept until it is replaced."""
@@ -382,7 +386,7 @@ class Engine:
             bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"))
             if bad:
                 raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
-            cur["normal"] = data.compare(before, after, self.cfg.copy_exclude, self.cfg.ignore_tables)
+            cur["normal"] = self.compare(before, after)
         return cur["normal"]
 
     def rehearse_once(self, tree: Tree, slot: str) -> Problem | None:
@@ -392,7 +396,7 @@ class Engine:
         bad = self.checks.service(tree, after, self.checks.port(slot))
         if bad:
             return bad
-        lost = data.harm(data.compare(before, after, cfg.copy_exclude, cfg.ignore_tables), normal)
+        lost = data.harm(self.compare(before, after), normal)
         if lost:
             text = "\n".join(f"  {k}: {n}" for k, n in list(lost.items())[:40])
             return Problem("data", "Data that existed before is lost or changed after the update:\n" + text,
@@ -505,7 +509,7 @@ class Engine:
             time.sleep(cfg.soak_seconds)
             ok, why = self.healthy(20), "stopped answering during the first minutes"
         if ok and cfg.data:
-            lost = data.harm(data.compare(snap, cfg.data, cfg.copy_exclude, cfg.ignore_tables), cur.get("normal", {}))
+            lost = data.harm(self.compare(snap, cfg.data), cur.get("normal", {}))
             lost = {k: n for k, n in lost.items() if k.endswith((": lost", ": table gone", ": column gone", ": gone",
                                                                ": file gone", ": emptied"))}
             ok, why = not lost, f"live data lost: {lost}"
@@ -525,7 +529,7 @@ class Engine:
         self.service_cmd("stop")
         if cfg.data and sw["stage"] == "new":
             snap = Path(sw["snapshot"])
-            lost = data.harm(data.compare(snap, cfg.data, cfg.copy_exclude, cfg.ignore_tables), cur.get("normal", {}))
+            lost = data.harm(self.compare(snap, cfg.data), cur.get("normal", {}))
             if lost or not sw["keeps_new_data"]:
                 self.notes += data.go_back(snap, cfg.data, snap.with_name(snap.name + "-rejected"),
                                            cfg.copy_exclude, cfg.ignore_tables)

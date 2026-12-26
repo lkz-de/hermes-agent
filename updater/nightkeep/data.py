@@ -32,7 +32,7 @@ def files(root: Path, exclude: list[str]):
                 yield rel / n
 
 
-def skipped(rel: Path, exclude: list[str]) -> bool:
+def skipped(rel: Path, exclude) -> bool:
     return any(fnmatch.fnmatch(str(rel), e) or fnmatch.fnmatch(rel.name, e) for e in exclude)
 
 
@@ -148,11 +148,13 @@ def _paths(value, at="") -> dict[str, str]:
     return {at: json.dumps(value)}
 
 
-def compare(old: Path, new: Path, exclude: list[str], ignore: list[str]) -> dict[str, int]:
+def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=("*",)) -> dict[str, int]:
     """Everything in `old` that is missing or different in `new`, by file."""
     found: dict[str, int] = {}
     for rel in files(old, exclude):
         a, b = old / rel, new / rel
+        if not is_sqlite(a) and not skipped(rel, guard):
+            continue
         if not b.exists():
             found[f"{rel}: file gone"] = 1
         elif is_sqlite(a):

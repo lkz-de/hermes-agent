@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nightkeep night log</title>
+<meta name="claude:search" content="Progress page for Nightkeep, a nightly updater that takes in new upstream versions of a modified open-source project, keeps the owner's patches and undoes bad updates. Shows 46 replayed nights as moons, lets you pick a kind of trouble and step through a recorded run, gives a command to try it, and lists what is needed from the owner.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Figtree:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root,:root[data-theme]{color-scheme:dark;--sky:#17322f;--deep:#0f2422;--moon:#f4efdf;--dim:#a9bdb4;--line:#2f514c;--bad:#ff8a70;--ok:#f4efdf;--fix:#9fd6ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--sky);color:var(--moon);font:17px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-inline:max(5vw,16px)}
+.band>*{max-width:1180px;margin-inline:auto}
+.deep{background:var(--deep)}
+h1,h2{font-family:Fraunces,Georgia,serif;font-weight:600;line-height:1.08;margin:0 0 14px;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px);max-width:19ch}h2{font-size:clamp(25px,3vw,34px)}
+h3{font-size:17px;margin:0 0 4px}
+p{margin:0 0 14px;max-width:66ch}.dim{color:var(--dim)}
+#sky{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:10px 4px;margin-top:26px}
+#sky button{background:none;border:0;color:inherit;font:500 13px Figtree,sans-serif;padding:4px 0;cursor:pointer;min-height:66px}
+#sky svg{display:block;width:38px;height:38px;margin:0 auto 4px}
+button:focus-visible,a:focus-visible{outline:3px solid var(--fix);outline-offset:3px;border-radius:6px}
+#sky button[aria-pressed=true]{background:var(--line);border-radius:10px}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+.pick button{font:500 16px Figtree,sans-serif;color:var(--moon);background:var(--sky);border:1px solid var(--line);border-radius:22px;padding:10px 16px;min-height:44px;cursor:pointer;text-align:left}
+.pick button[aria-pressed=true]{background:var(--moon);color:#0f2422;border-color:var(--moon)}
+.run{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:28px}
+ol{list-style:none;margin:0;padding:0}
+ol li{display:grid;grid-template-columns:62px minmax(0,1fr);padding:9px 0;border-top:1px solid var(--line)}
+ol time{color:var(--dim);font-variant-numeric:tabular-nums}
+.bad{color:var(--bad)}.fix{color:var(--fix)}
+.end{background:var(--moon);color:#0f2422;border-radius:16px;padding:20px 22px;align-self:start}
+.end b{font:600 27px/1.1 Fraunces,serif;display:block;margin-bottom:8px}.end p{margin:0 0 8px}
+pre{background:var(--deep);padding:16px;border-radius:12px;overflow-x:auto;font:15px/1.5 ui-monospace,Menlo,monospace;margin:0}
+.copy{font:700 16px Figtree,sans-serif;background:var(--moon);color:#0f2422;border:0;border-radius:22px;padding:10px 18px;min-height:44px;cursor:pointer;margin-top:10px}
+.need{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:26px 34px;margin-top:20px}
+.need p{margin:0}
+@media(max-width:760px){.run{grid-template-columns:minmax(0,1fr)}}
+</style></head><body>
+<header class="band"><h1 id="head">Upstream every night, your patches kept, bad updates undone</h1>
+<p id="note"></p>
+<div id="sky" role="group" aria-label="Nights from 10 November to 25 December 2026"></div>
+<p id="night" class="dim" style="margin-top:18px" aria-live="polite"></p></header>
+
+<main><section class="band deep"><h2>Try it: pick what upstream does tonight</h2>
+<p>Each choice plays back a real recorded run of the updater on a small web service with two patches and 50 stored notes. Nothing here is acted.</p>
+<div class="pick" id="pick"></div><div class="run"><ol id="steps"></ol><div class="end" id="end" aria-live="polite"></div></div></section>
+
+<section class="band"><h2>Run it yourself in about a minute</h2>
+<p>Needs Python 3.11 or newer, git and pytest. It works in a temporary folder and touches nothing else. No model and no account.</p>
+<pre id="cmd">git clone --depth 1 -b claude/lucid-tesla-31zrh9 https://github.com/lkz-de/hermes-agent nightkeep-try
+python3 nightkeep-try/updater/demo.py</pre><button class="copy" id="copy">Copy the commands</button></section>
+
+<section class="band deep"><h2>What I need from you</h2><p>Nothing blocks the replay. These are for the steps after it.</p><div class="need" id="need"></div></section>
+<section class="band"><h2>What is proven, and what is not</h2><div class="need" id="state"></div></section></main>
+<script>{
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const need=[
+["When the replay works: your list of local changes","What your server really runs is unknown to me. The ten branches are what I test with. Output of git status, git log and git diff against upstream from the server is enough."],
+["When the replay works: a copy of your database, secrets removed","Until then I test on invented chats, groups and jobs. The updater's own copying step already blanks tokens; I can give you the exact command."],
+["Before the 14 nights: server access and a yes to switch versions","The updater restarts your gateway each night. I will not install anything until you say so."],
+["For selling: conversations with companies","Contacts, contracts and payments are yours. Suggested stop rule from the brief: fewer than 2 paid pilots after 10 conversations."]];
+const state=[
+["Works now","All ten patches stack cleanly on their 10 November base; their 613 tests pass there. A real Hermes gateway starts on a data copy and answers new chats, streamed chats, old chats with their history, and Signal messages, against a stand-in model."],
+["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch. 22 automatic tests."],
+["Not proven yet","Any night of the real Hermes history. The hidden nights from 1 December are held by a separate agent and get scored once, at the end. Two unrelated projects come after that."]];
+const cards=a=>a.map(([h,t])=>`<div><h3>${esc(h)}</h3><p class="dim">${esc(t)}</p></div>`).join('');
+$('need').innerHTML=cards(need);$('state').innerHTML=cards(state);
+$('copy').onclick=()=>navigator.clipboard.writeText($('cmd').textContent).then(()=>$('copy').textContent='Copied',()=>$('copy').textContent='Select the text to copy it');
+const say={
+fetched:e=>e.new_commits?`${e.new_commits} new upstream commit${e.new_commits>1?'s':''}`:'Nothing new',
+stacked:e=>'Patches applied on top of the new version, no conflict',
+conflict:e=>`Conflict in ${e.files.join(', ')}`,
+rehearsed:e=>'Started on a copy of the data and answered',
+way_back:e=>e.keeps_new_data?'The old version can still read the new data':'The old version cannot read the new data: a snapshot will be needed',
+checked:e=>e.failed||e.duty_failed||e.rehearsal!='ok'?`<span class="bad">Checks: ${e.failed} failed test${e.failed==1?'':'s'}, rehearsal ${esc(e.rehearsal)}</span>`:'All checks pass',
+problem:e=>`<span class="bad">${e.patch=='-'?'Upstream itself is broken':`The patch "${esc(e.patch)}" no longer does its job`}: ${esc(e.key)}</span>`,
+resolver:e=>`<span class="fix">Repair proposed: ${esc(e.summary)}</span>`,
+tip_rejected:e=>'Newest version refused. Looking for the newest one that works',
+bisect:e=>`Tried an older commit: ${e.bad?'also bad':'good'}`,
+culprit:e=>`<span class="bad">First bad commit: ${esc(e.commit)}</span>`,
+switched:e=>`Switched over, ${e.seconds_down} s without an answer`,
+unhealthy:e=>`<span class="bad">After the switch: ${esc(e.why)}</span>`,
+data_restored:e=>'Old data put back, rows written since then carried over',
+undone:e=>'<span class="fix">Back on the previous version</span>'};
+const word={advanced:'Updated',undone:'Undone',held:'Stayed put',asked:'Asked you',current:'Nothing new'};
+let demo=[],timer=0;
+function play(i){clearInterval(timer);const n=demo[i];document.querySelectorAll('#pick button').forEach((b,k)=>b.setAttribute('aria-pressed',k==i));
+ const rows=n.events.filter(e=>say[e.event]).map(e=>`<li><time>${e.t.toFixed(1)} s</time><span>${say[e.event](e)}</span></li>`);
+ const fin=()=>{$('end').innerHTML=`<b>${word[n.outcome]}${/below the tip/.test(n.reason)?', stopping before the bad commit':''}</b><p>The service answers “${esc(n.answer)}”.</p><p>${n.old_rows} of 50 old notes are there.</p><p>Patches: ${Object.entries(n.patches).map(([k,v])=>esc(k)+' '+esc(v)).join(', ')}.</p>`};
+ fin();if(matchMedia('(prefers-reduced-motion:reduce)').matches||!play.used){play.used=1;$('steps').innerHTML=rows.join('');return}
+ $('steps').innerHTML='';$('end').innerHTML='<b>Running</b>';let k=0;timer=setInterval(()=>{if(k<rows.length)$('steps').insertAdjacentHTML('beforeend',rows[k++]);else{clearInterval(timer);fin()}},320)}
+fetch('demo.json').then(r=>r.json()).then(d=>{demo=d;$('pick').innerHTML=d.map((n,i)=>`<button data-i="${i}">${esc(n.upstream)}</button>`).join('');$('pick').onclick=e=>{const b=e.target.closest('button');if(b)play(+b.dataset.i)};play(5)});
+const col={good:'var(--moon)',bad:'var(--bad)'};
+function moon(day,c){const s=29.530588,a=((Date.UTC(2026,10,10+day,22)-Date.UTC(2000,0,6,18,14))/864e5%s)/s,p=a*2*Math.PI,x=Math.cos(p)*17,r=a<.5;
+ return `<svg viewBox="0 0 38 38" aria-hidden="true"><circle cx="19" cy="19" r="17" fill="var(--deep)" stroke="${c}" stroke-opacity=".55"/><path fill="${c}" d="M19 2A17 17 0 0 ${r?1:0} 19 36A${Math.abs(x).toFixed(2)} 17 0 0 ${(r?x>0:x<0)?(r?0:0):(r?1:1)} 19 2Z"/></svg>`}
+fetch('replay.json').then(r=>r.json()).then(d=>{$('note').textContent=d.note;const by={};d.nights.forEach(n=>by[n.date]=n);
+ $('sky').innerHTML=[...Array(46)].map((_,i)=>{const t=new Date(Date.UTC(2026,10,10+i)),iso=t.toISOString().slice(0,10),n=by[iso];
+  return `<button data-d="${iso}" aria-label="${iso}">${moon(i,n?(n.good?col.good:col.bad):'#5d7a73')}${t.getUTCDate()} ${t.getUTCMonth()==10?'Nov':'Dec'}</button>`}).join('');
+ $('night').textContent=d.nights.length?'Pick a night to see what happened.':'Moons light up as nights are replayed. Tuning uses the nights before 1 December only.';
+ $('sky').onclick=e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#sky button').forEach(x=>x.setAttribute('aria-pressed',x==b));const n=by[b.dataset.d];
+  $('night').textContent=n?`${b.dataset.d}: ${n.text}`:`${b.dataset.d}: not replayed yet${b.dataset.d>='2026-12-01'?', and hidden from me until the final run':''}.`}});
+}</script></body></html>

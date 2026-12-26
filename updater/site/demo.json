@@ -1,0 +1,676 @@
+[
+{
+"night": 1,
+"upstream": "Ordinary updates",
+"outcome": "advanced",
+"seconds": 1.5,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 1,
+"t": 0.1,
+"tip": "86a9c2b7eda2"
+},
+{
+"event": "stacked",
+"t": 0.2,
+"target": "86a9c2b7eda2",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.5,
+"version": "f275b8caf7f6"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.7,
+"version": "3c0d4b6f8f30"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.9,
+"version": "f275b8caf7f6"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 0.9
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 0.9,
+"test_files": 2
+},
+{
+"base": "86a9c2b7eda2",
+"event": "switched",
+"seconds_down": 0.4,
+"t": 1.4
+}
+]
+},
+{
+"night": 2,
+"upstream": "Upstream does not start (import error)",
+"outcome": "advanced",
+"seconds": 4.5,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "stopped 1 commits below the tip: held back at 'aa3fe72 import error': upstream itself fails: The service exited with code 1 at start:",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 2,
+"t": 0.1,
+"tip": "aa3fe72c4d2a"
+},
+{
+"event": "stacked",
+"t": 0.1,
+"target": "aa3fe72c4d2a",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.4,
+"version": "3c0d4b6f8f30"
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "bad",
+"t": 2.9,
+"test_files": 2
+},
+{
+"event": "problem",
+"key": "start",
+"kind": "upstream",
+"patch": "-",
+"t": 2.9
+},
+{
+"event": "tip_rejected",
+"reason": "upstream itself fails: The service exited with code 1 at start:",
+"t": 2.9
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 3.1,
+"version": "435b7d271275"
+},
+{
+"bad": false,
+"commit": "435b7d271275",
+"event": "bisect",
+"left": 2,
+"t": 3.1
+},
+{
+"commit": "aa3fe72 import error",
+"event": "culprit",
+"exact": true,
+"t": 3.1
+},
+{
+"event": "stacked",
+"t": 3.2,
+"target": "435b7d271275",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 3.5,
+"version": "cb31849a9b05"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 3.7,
+"version": "3c0d4b6f8f30"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 3.7
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 3.9,
+"test_files": 2
+},
+{
+"base": "435b7d271275",
+"event": "switched",
+"seconds_down": 0.4,
+"t": 4.4
+}
+]
+},
+{
+"night": 3,
+"upstream": "Upstream hangs at start",
+"outcome": "advanced",
+"seconds": 15.8,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "stopped 1 commits below the tip: held back at 'ccfffcb hang at start': upstream itself fails: The service runs but does not do its job after 6 s.",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 4,
+"t": 0.1,
+"tip": "ccfffcb73dce"
+},
+{
+"event": "stacked",
+"t": 0.2,
+"target": "ccfffcb73dce",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.5,
+"version": "cb31849a9b05"
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "bad",
+"t": 14.5,
+"test_files": 2
+},
+{
+"event": "problem",
+"key": "start",
+"kind": "upstream",
+"patch": "-",
+"t": 14.5
+},
+{
+"event": "tip_rejected",
+"reason": "upstream itself fails: The service runs but does not do its job after 6 s.",
+"t": 14.5
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 14.7,
+"version": "a78fc02849ca"
+},
+{
+"bad": false,
+"commit": "a78fc02849ca",
+"event": "bisect",
+"left": 4,
+"t": 14.7
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 14.9,
+"version": "1303685acddb"
+},
+{
+"bad": false,
+"commit": "1303685acddb",
+"event": "bisect",
+"left": 2,
+"t": 14.9
+},
+{
+"commit": "ccfffcb hang at start",
+"event": "culprit",
+"exact": true,
+"t": 14.9
+},
+{
+"event": "stacked",
+"t": 15.0,
+"target": "1303685acddb",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 15.2,
+"version": "dbe2fdda173a"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 15.3,
+"version": "cb31849a9b05"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 15.3
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 15.4,
+"test_files": 2
+},
+{
+"base": "1303685acddb",
+"event": "switched",
+"seconds_down": 0.4,
+"t": 15.8
+}
+]
+},
+{
+"night": 4,
+"upstream": "A migration deletes old rows",
+"outcome": "advanced",
+"seconds": 5.1,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "stopped 1 commits below the tip: held back at 'f7f0931 lossy migration': upstream itself fails: Data that existed before is lost or changed after the update:",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 4,
+"t": 0.0,
+"tip": "f7f093107441"
+},
+{
+"event": "stacked",
+"t": 0.1,
+"target": "f7f093107441",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.4,
+"version": "dbe2fdda173a"
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 0.5,
+"version": "0861848cedc1"
+},
+{
+"event": "rehearsed",
+"seconds": 1.3,
+"t": 1.8,
+"version": "f7f093107441"
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "bad",
+"t": 1.8,
+"test_files": 2
+},
+{
+"event": "problem",
+"key": "data",
+"kind": "upstream",
+"patch": "-",
+"t": 1.8
+},
+{
+"event": "tip_rejected",
+"reason": "upstream itself fails: Data that existed before is lost or changed after the update:",
+"t": 1.8
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 2.1,
+"version": "a1451e15f80d"
+},
+{
+"bad": false,
+"commit": "a1451e15f80d",
+"event": "bisect",
+"left": 4,
+"t": 2.1
+},
+{
+"event": "rehearsed",
+"seconds": 1.2,
+"t": 3.3,
+"version": "dd96c31bbf5e"
+},
+{
+"bad": false,
+"commit": "dd96c31bbf5e",
+"event": "bisect",
+"left": 2,
+"t": 3.3
+},
+{
+"commit": "f7f0931 lossy migration",
+"event": "culprit",
+"exact": true,
+"t": 3.3
+},
+{
+"event": "stacked",
+"t": 3.4,
+"target": "dd96c31bbf5e",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 3.6,
+"version": "82f30ee4ece6"
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 3.7,
+"version": "dbe2fdda173a"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 3.7
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 3.9,
+"test_files": 2
+},
+{
+"base": "dd96c31bbf5e",
+"event": "switched",
+"seconds_down": 1.1,
+"t": 5.0
+}
+]
+},
+{
+"night": 5,
+"upstream": "Slow start and a new column, but harmless",
+"outcome": "advanced",
+"seconds": 7.3,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 4,
+"t": 0.1,
+"tip": "234a472a2651"
+},
+{
+"event": "stacked",
+"t": 0.2,
+"target": "234a472a2651",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 0.4,
+"version": "82f30ee4ece6"
+},
+{
+"event": "rehearsed",
+"seconds": 2.5,
+"t": 2.9,
+"version": "06d46f99e447"
+},
+{
+"event": "rehearsed",
+"seconds": 1.2,
+"t": 4.2,
+"version": "82f30ee4ece6"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 4.2
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 4.2,
+"test_files": 2
+},
+{
+"base": "234a472a2651",
+"event": "switched",
+"seconds_down": 2.9,
+"t": 7.1
+}
+]
+},
+{
+"night": 6,
+"upstream": "Upstream stops calling the function you patched; git sees no conflict",
+"outcome": "advanced",
+"seconds": 10.0,
+"patches": {
+"polite": "kept",
+"shout": "repaired"
+},
+"reason": "",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 2,
+"t": 0.1,
+"tip": "5a716437bef1"
+},
+{
+"event": "stacked",
+"t": 0.2,
+"target": "5a716437bef1",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 2.4,
+"t": 2.6,
+"version": "06d46f99e447"
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 2.8,
+"version": "c7675d73e582"
+},
+{
+"event": "rehearsed",
+"seconds": 2.3,
+"t": 5.1,
+"version": "06d46f99e447"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 5.1
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 1,
+"rehearsal": "ok",
+"t": 5.1,
+"test_files": 2
+},
+{
+"event": "problem",
+"key": "tests/test_shout.py::test_shout",
+"kind": "test",
+"patch": "shout",
+"t": 5.1
+},
+{
+"event": "resolver",
+"ok": true,
+"patch": "shout",
+"seconds": 0,
+"summary": "upstream now uses finish(); moved the change there",
+"t": 5.2,
+"usd": 0.0,
+"why": "test"
+},
+{
+"event": "rehearsed",
+"seconds": 0.2,
+"t": 5.5,
+"version": "2f0970c9211d"
+},
+{
+"event": "rehearsed",
+"seconds": 2.6,
+"t": 8.1,
+"version": "06d46f99e447"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 8.1
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 8.1,
+"test_files": 2
+},
+{
+"base": "5a716437bef1",
+"event": "switched",
+"seconds_down": 0.9,
+"t": 9.9
+}
+]
+},
+{
+"night": 7,
+"upstream": "Damage that shows only after the switch, on live data",
+"outcome": "undone",
+"seconds": 4.3,
+"patches": {
+"polite": "kept",
+"shout": "kept"
+},
+"reason": "undone after the switch: live data lost: {'app.db notes: lost': 19}",
+"answer": "GOOD DAY ANN",
+"old_rows": 50,
+"events": [
+{
+"event": "fetched",
+"new_commits": 2,
+"t": 0.1,
+"tip": "acd02274abe1"
+},
+{
+"event": "stacked",
+"t": 0.1,
+"target": "acd02274abe1",
+"touched": "nothing"
+},
+{
+"event": "rehearsed",
+"seconds": 1.3,
+"t": 1.5,
+"version": "2f0970c9211d"
+},
+{
+"event": "rehearsed",
+"seconds": 0.1,
+"t": 1.6,
+"version": "a7f931ee077d"
+},
+{
+"event": "rehearsed",
+"seconds": 1.3,
+"t": 2.9,
+"version": "2f0970c9211d"
+},
+{
+"event": "way_back",
+"keeps_new_data": true,
+"t": 2.9
+},
+{
+"duty_failed": 0,
+"event": "checked",
+"failed": 0,
+"rehearsal": "ok",
+"t": 2.9,
+"test_files": 2
+},
+{
+"event": "unhealthy",
+"t": 3.4,
+"why": "live data lost: {'app.db notes: lost': 19}"
+},
+{
+"because": {
+"app.db notes: lost": 19
+},
+"event": "data_restored",
+"t": 3.6
+},
+{
+"back_to": "5a716437bef1",
+"event": "undone",
+"t": 3.6
+}
+]
+}
+]
