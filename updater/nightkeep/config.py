@@ -47,7 +47,8 @@ class Config:
     start_timeout: int = 90
     soak_seconds: int = 10
     night_seconds: int = 2400
-    ask_after_nights: int = 3
+    ask_after_nights: int = 3       # when a change of yours is the problem
+    ask_after_waiting: int = 10     # when every newer upstream version is broken by itself: only upstream can fix that
     keep_releases: int = 4
     port: int = 29871               # rehearsals use this one and the 60 above it
 

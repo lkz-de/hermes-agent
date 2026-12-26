@@ -17,7 +17,8 @@ any other project you write one settings file.
 4. **Fall back** to the newest upstream commit that passes, if the newest one does not.
 5. **Switch**: stop, copy the data, move one symlink, start, probe.
 6. **Undo** if the live service does not answer. Rows written in the meantime are kept.
-7. **Report** what was kept, repaired, undone or held. It asks you only after three nights without progress.
+7. **Report** what was kept, repaired, undone or held. It asks you only after three nights in which a change of yours could not be carried along. If every newer
+   upstream version is broken by itself, it waits, says so in the report, and asks after ten nights.
 
 ## Set it up for a project
 

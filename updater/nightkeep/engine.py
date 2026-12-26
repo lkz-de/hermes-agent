@@ -136,17 +136,19 @@ class Engine:
             if self.cfg.probe and not self.healthy(10):
                 self.log("found_down")
                 self.make_sure_it_runs("", "")      # first the service, then the update
-            outcome, reason, asked = "held", "", []
+            outcome, reason, asked, waiting = "held", "", [], False
             try:
                 outcome, reason = self.advance()
             except (GiveUp, Stop) as e:
                 reason = str(e)
+                waiting = bool(getattr(e, "problems", ())) and all(p.kind == "upstream" for p in e.problems)
             except Exception as e:  # a bug of ours must never take the service down
                 reason = f"internal error: {type(e).__name__}: {e}"
                 self.log("internal_error", error=reason)
             outcome, reason = self.make_sure_it_runs(outcome, reason)
             self.state["held"] = 0 if outcome in ("advanced", "current") else self.state.get("held", 0) + 1
-            if self.state["held"] >= self.cfg.ask_after_nights:
+            stuck = self.state["stuck"] = 0 if not self.state["held"] else self.state.get("stuck", 0) + (not waiting)
+            if stuck >= self.cfg.ask_after_nights or self.state["held"] >= self.cfg.ask_after_waiting:
                 asked.append(f"{self.state['held']} nights without an update: {reason}")
                 outcome = "asked"
             cur = self.state["current"]
@@ -570,7 +572,7 @@ class Engine:
         self.log("culprit", commit=subject, exact=hi - lo == 1)
         self.notes.append(f"held back at '{subject}': {why}")
         if lo < 0:
-            raise GiveUp(f"nothing newer works; first bad commit: {subject}; {why}")
+            raise GiveUp(f"nothing newer works; first bad commit: {subject}; {why}", why.problems)
         if patchy and not upstream:
             self.state["culprit"] = subject
         return self.build(steps[lo], use_resolver=True), steps[lo]

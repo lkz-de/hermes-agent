@@ -333,6 +333,16 @@ def test_adopt_refuses_a_setup_that_cannot_pass_its_own_rehearsal(toy):
     works(t)
 
 
+def test_waits_quietly_while_only_upstream_can_fix_it(toy):
+    t = toy()
+    t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")
+    assert [t.night(f"n{i}")["outcome"] for i in range(4)] == ["held"] * 4
+    works(t)
+    good = t.edit("fixed", "app.py", "import nosuchmodule, json,", "import json,")
+    r = t.night("n5")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+
+
 def test_a_service_found_down_is_started_before_the_long_work(toy, tmp_path):
     seen = tmp_path / "seen"
     t = toy()
