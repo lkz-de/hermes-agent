@@ -65,6 +65,8 @@ class Call:
     max_hold_min: int = 1440
     entry_valid_min: int = 1440
     made_up: bool = False
+    stop_pct: float = math.nan  # "stop 1.2%": distance from the entry, in percent
+    target_pct: list = field(default_factory=list)
 
     def dict(self):
         return asdict(self)
@@ -204,13 +206,23 @@ def replay(call, mkt, costs, i0=None):
         raise ValueError("entry_type must be limit or stop")
     if costs.funding and not mkt.has_funding:
         raise ValueError("funding asked for but no funding data loaded")
-    tg = np.array([float(x) for x in call.targets], float)
-    if np.isnan(tg).any():
-        raise ValueError("a target is not a number")
     if i0 is None:
         i0 = mkt.index_after(call.posted_at + costs.delay_s * 1000)
+    # Percent levels are measured from the entry level, or from the first price a follower
+    # could get. Levels given as prices win.
+    ref = float(call.entry)
+    if math.isnan(ref) and 0 <= i0 < mkt.n:
+        ref = mkt.o[i0]
+    stop, targets = float(call.stop), list(call.targets)
+    if math.isnan(stop):
+        stop = ref * (1 - call.side * float(call.stop_pct) / 100)
+    if not targets and not math.isnan(ref):
+        targets = [ref * (1 + call.side * p / 100) for p in call.target_pct]
+    tg = np.array([float(x) for x in targets], float)
+    if np.isnan(tg).any():
+        raise ValueError("a target is not a number")
     st, ei, ep, xi, xp, xr = core(mkt.o, mkt.h, mkt.l, mkt.c, i0, call.side, float(call.entry),
-                                  call.entry_type == "stop", float(call.stop), tg,
+                                  call.entry_type == "stop", stop, tg,
                                   int(call.max_hold_min), int(call.entry_valid_min), costs.slippage)
     out = {"id": call.id, "source": call.source, "status": STATUS[st], "ok": st == OK}
     if st != OK:

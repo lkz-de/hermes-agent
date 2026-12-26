@@ -67,6 +67,9 @@ def check_call(d):
     if not isinstance(c.targets, list) or any(x is None for x in c.targets):
         raise SealError(f"call {c.id!r}: targets must be a list of prices")
     c.entry, c.stop, c.targets = price(c.entry), price(c.stop), [price(t) for t in c.targets]
+    if not isinstance(c.target_pct, list) or any(x is None for x in c.target_pct):
+        raise SealError(f"call {c.id!r}: target_pct must be a list of percentages")
+    c.stop_pct, c.target_pct = price(c.stop_pct), [price(t) for t in c.target_pct]
     if any(math.isnan(t) for t in c.targets):
         raise SealError(f"call {c.id!r}: targets must be a list of prices")
     return c
@@ -87,7 +90,7 @@ def read_calls(path):
 # --- keeping copies together ------------------------------------------------
 
 def _levels(c):
-    return [c.entry, c.stop, *c.targets]
+    return [c.entry, c.stop, c.stop_pct, *c.targets, *c.target_pct]
 
 
 def _same_bet(a, b):

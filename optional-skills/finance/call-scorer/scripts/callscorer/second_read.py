@@ -73,8 +73,7 @@ def gather(d):
     for r in [*calls, *rejects]:
         m = msgs.setdefault(r["message_id"], {"message_id": r["message_id"], "source": r["source"],
                                               "text": "", "rule": [], "skip": True, "dup": False})
-        if len(r["text"]) > len(m["text"]):
-            m["text"] = r["text"]
+        m["text"] = r["message"]
         if "code" not in r:
             m["rule"].append(r)
             m["skip"] = False
@@ -138,7 +137,7 @@ def main(a):
         if t and t.get("sure") and k(t["calls"]) == k(m["rule"]):
             final += m["rule"]
         elif t and t.get("sure") and k(t["calls"]) == k(second[mid]["calls"]) and not q["invented"]:
-            base = {x: stamp[mid].get(x) for x in ("message_id", "source", "posted_at", "posted_utc", "text", "made_up")}
+            base = {x: stamp[mid].get(x) for x in ("message_id", "source", "posted_at", "posted_utc", "text", "message", "made_up")}
             own = {key(c)[:2]: c for c in m["rule"]}
             hold = {"max_hold_min", "entry_valid_min"}
             for n, c in enumerate(second[mid]["calls"], 1):

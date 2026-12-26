@@ -96,6 +96,7 @@ class Record:
     target_pct: list = field(default_factory=list)
     price_in_text: float = None
     flags: list = field(default_factory=list)
+    message: str = ""             # the whole message: a second reader must not see only a piece of it
 
     @property
     def unsure(self):
@@ -107,7 +108,7 @@ class Record:
 
     def dict(self):
         d = dict(id=self.id, message_id=self.message_id, source=self.source, posted_at=self.posted_at,
-                 posted_utc=_iso(self.posted_at), text=self.text[:600], needs_check=self.needs_check, notes=self.flags)
+                 posted_utc=_iso(self.posted_at), text=self.text[:600], message=self.message, needs_check=self.needs_check, notes=self.flags)
         if self.call:
             c = self.call
             d.update(side=c.side, symbol=c.symbol, entry=_null(c.entry), entry_type=c.entry_type, stop=_null(c.stop),
@@ -564,7 +565,7 @@ class Pass:
     def record(self, msg, source, text, **k):
         i = self.n[msg.id] = self.n.get(msg.id, 0) + 1
         self.candidates += 1
-        return Record(id=f"{msg.id}#{i}", message_id=msg.id, source=source or "unknown", posted_at=msg.ts, text=text.strip(), flags=list(msg.flags), **k)
+        return Record(id=f"{msg.id}#{i}", message_id=msg.id, source=source or "unknown", posted_at=msg.ts, text=text.strip(), flags=list(msg.flags), message=msg.text.strip(), **k)
 
     def reject(self, r, code, reason, *flags, dup=""):
         r.code, r.reason, r.duplicate_of, r.call = code, reason, dup, None
