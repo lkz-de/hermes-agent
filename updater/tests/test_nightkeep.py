@@ -160,6 +160,19 @@ def test_a_remembered_answer_still_counts_as_repaired(toy, tmp_path):
     works(t)
 
 
+def test_no_paid_work_on_a_version_that_cannot_run_anyway(toy, tmp_path):
+    t = toy(resolver(tmp_path, f"open({str(tmp_path / 'called')!r}, 'w').write('x'); raise SystemExit(1)"))
+    bad = t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")
+    assert t.night("n1")["outcome"] == "held"
+    for i in range(6):
+        t.commit(f"later {i}", {"a": str(i)})
+    t.edit("touch same line", "greet.py", 'PREFIX = "hello"', 'PREFIX = "hello"  # new')
+    r = t.night("n2")
+    assert r["outcome"] == "held" and bad[:7] in r["reason"], r
+    assert not (tmp_path / "called").exists()
+    works(t)
+
+
 def test_asks_only_after_several_stuck_nights(toy):
     t = toy()
     t.commit("rename", RENAME)

@@ -43,6 +43,7 @@ class Engine:
         self.notes: list[str] = []
         self.told: set[tuple[str, str]] = set()
         self.pure: Tree | None = None
+        self.alone: dict[str, Problem | None] = {}      # upstream commit -> what is wrong with it by itself
         self.control_lock, self.measured = threading.Lock(), False
 
     # -- set-up ------------------------------------------------------------
@@ -146,6 +147,11 @@ class Engine:
             elif files:
                 if not use_resolver:
                     raise GiveUp(f"{name} conflicts")
+                if self.cfg.data and self.cfg.rehearse_start:       # no work on a version that cannot run anyway
+                    alone = self.upstream_fails(target)
+                    if alone:
+                        raise GiveUp(f"upstream itself fails: {alone.text.splitlines()[0]}",
+                                     [Problem("upstream", f"upstream itself fails: {alone.text}", key=alone.kind)])
                 self.resolve(path, target, name, commit, files)
                 touched[name] = "repaired"
             elif self.repo.remembered:
@@ -436,13 +442,14 @@ class Engine:
         return []
 
     def upstream_fails(self, commit: str) -> Problem | None:
-        """Does untouched upstream at `commit` fail the rehearsal?"""
-        path = self.cfg.state / "pure"
-        self.repo.worktree(path, commit)
-        self.pure = tree = Tree(path, commit)
-        if not self.checks.prepare(tree).ok:
-            return Problem("setup", tree.setup.tail())
-        return self.rehearse_once(tree, "pure")
+        """Does untouched upstream at `commit` fail the rehearsal? Asked once per commit and night."""
+        if commit not in self.alone:
+            tree = self.pure_tree(commit)
+            self.alone[commit] = self.rehearse_once(tree, "pure") if tree.setup.ok else Problem("setup", tree.setup.tail())
+            if self.alone[commit]:
+                self.log("upstream_fails", commit=commit[:12], kind=self.alone[commit].kind,
+                         detail=self.alone[commit].text[-1500:])
+        return self.alone[commit]
 
     # -- the newest version that works -------------------------------------------
     def fall_back(self, steps: list[str], why: GiveUp) -> tuple[Tree, str]:
@@ -469,6 +476,10 @@ class Engine:
             self.log("bisect", commit=steps[mid][:12], bad=wrong, left=hi - lo)
             lo, hi = (lo, mid) if wrong else (mid, hi)
         subject = self.repo.git("log", "-1", "--format=%h %s", steps[hi])
+        if hi - lo == 1:
+            self.state["bad_upstream"] = steps[hi]
+        elif lo < 0 and self.state.get("bad_upstream") in steps[:hi]:      # still the one we found another night
+            subject = self.repo.git("log", "-1", "--format=%h %s", self.state["bad_upstream"])
         self.log("culprit", commit=subject, exact=hi - lo == 1)
         self.notes.append(f"held back at '{subject}': {why}")
         if lo < 0:
