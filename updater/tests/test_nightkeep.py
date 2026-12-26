@@ -357,3 +357,51 @@ def test_a_service_found_down_is_started_before_the_long_work(toy, tmp_path):
     assert (r["outcome"], r["base"]) == ("advanced", tip), r
     assert seen.exists(), "the service was still down while the update was being prepared"
     works(t)
+
+
+@pytest.mark.parametrize("name,old,new,lost", [
+    ("upload.png", b"\x89PNG\0abc", b"\x89PNG\0xyz", True),
+    ("chat.log", b"a\nb\n", b"a\nb\nc\n", False),
+    ("notes.md", b"one\ntwo\nthree\n", b"placeholder\n", True),
+    ("config.yaml", b"a: 1\nb: 2\nc: 3\n", b"a: 1\nb: 2\nversion: 4\n", False),
+    (".env", b"KEY=1\nTOKEN=2\n# hi\n", b"KEY=1\n", True),
+    (".env", b"KEY=1\n# hi\n", b"KEY=1\nNEW=2\n", False)])
+def test_overwritten_files_are_noticed(tmp_path, name, old, new, lost):
+    from nightkeep.data import compare
+    for d, content in (("a", old), ("b", new)):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / name).write_bytes(content)
+    assert bool(compare(tmp_path / "a", tmp_path / "b", [], [])) == lost
+
+
+@pytest.mark.parametrize("new,lost", [('{"a": 1, "b": [], "c": 5}', False), ('{"a": 2, "b": []}', True), ('{"b": []}', True),
+                                      ("plain", True)])
+def test_json_in_a_column_may_gain_fields(tmp_path, new, lost):
+    from nightkeep.data import compare_db
+    for f, v in (("a", '{"a": 1, "b": []}'), ("b", new)):
+        db = sqlite3.connect(tmp_path / f)
+        db.execute("create table t (id integer primary key, doc)")
+        db.execute("insert into t values (1, ?)", (v,))
+        db.commit()
+        db.close()
+    assert bool(compare_db(tmp_path / "a", tmp_path / "b", [])) == lost
+
+
+def test_a_version_that_overwrites_stored_files_never_goes_live(toy):
+    t = toy()
+    (t.root / "data" / "upload.png").write_bytes(b"\x89PNG\0picture")
+    good = t.commit("fine", {"a": "1"})
+    t.edit("bad thumbnailer", "app.py", "# MIGRATE", 'open(data + "/upload.png", "wb").write(b"\\x89PNG\\0grey")\n# MIGRATE')
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    assert (t.root / "data" / "upload.png").read_bytes().endswith(b"picture")
+    works(t)
+
+
+def test_files_overwritten_only_on_the_live_folder_come_back(toy):
+    t = toy()
+    (t.root / "data" / "upload.png").write_bytes(b"\x89PNG\0picture")
+    t.edit("bad live", "app.py", "# MIGRATE", 'if data.endswith("/data"): open(data + "/upload.png", "wb").write(b"\\x89PNG\\0grey")\n# MIGRATE')
+    assert t.night("n1")["outcome"] == "undone"
+    assert (t.root / "data" / "upload.png").read_bytes().endswith(b"picture")
+    works(t)

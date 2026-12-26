@@ -333,7 +333,9 @@ class Engine:
         if not c.prepare(tree).ok:
             if not c.prepare(self.pure_tree(target)).ok:
                 return [Problem("upstream", "upstream's dependencies do not install\n" + tree.setup.tail())]
-            return [Problem("setup", tree.setup.tail(), names[-1], "install")]
+            said = tree.setup.tail(6000)
+            guilty = [n for n in reversed(names) if any(f in said for m, k in stack if m == n for f in repo.patch_files(k))]
+            return [Problem("setup", said, (guilty or names[::-1])[0], "install")]
         files = {n: sorted({f for m, k in stack if m == n for f in repo.patch_files(k)}) for n in names}
 
         def owner(path: str) -> str:
@@ -623,7 +625,7 @@ class Engine:
         if ok and cfg.data:
             lost = data.harm(self.compare(snap, cfg.data), cur.get("normal", {}))
             lost = {k: n for k, n in lost.items() if k.endswith((": lost", ": table gone", ": column gone", ": gone",
-                                                               ": file gone", ": emptied"))}
+                                                               ": file gone", ": emptied", ": overwritten"))}
             ok, why = not lost, f"live data lost: {lost}"
         if not ok:
             self.log("unhealthy", why=why)

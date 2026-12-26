@@ -94,6 +94,7 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
         if state not in (b"ok", "ok"):
             return {"database: damaged": 1}
         c.text_factory = str
+        c.create_function("nk_lost", 2, _value_lost, deterministic=True)
         before, after = _tables(c, "old"), _tables(c, "main")
         for t, sql in before.items():
             if any(fnmatch.fnmatch(t, i) for i in ignore):
@@ -123,7 +124,8 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
             rest = [x for x in common if x not in key and not any(fnmatch.fnmatch(f"{t}.{x}", i) for i in ignore)]
             for i in range(0, len(rest), 50):
                 part = rest[i:i + 50]
-                sums = ",".join(f"coalesce(sum(o.{_q(x)} is not n.{_q(x)}),0)" for x in part)
+                sums = ",".join(f"coalesce(sum(case when o.{_q(x)} is n.{_q(x)} then 0 "
+                                f"else nk_lost(o.{_q(x)}, n.{_q(x)}) end),0)" for x in part)
                 hit = c.execute(f"select {sums} {join} where n.{_q(key[0])} is not null").fetchone()
                 found.update({f"{t}.{x}: changed": n for x, n in zip(part, hit) if n})
             for x in cols:
@@ -150,6 +152,31 @@ def _paths(value, at="") -> dict[str, str]:
             out.update(_paths(v, f"{at}[{tag}]"))
         return out or {at: "[]"}
     return {at: json.dumps(value)}
+
+
+def _value_lost(old, new) -> int:
+    """A stored JSON document that only gained fields has lost nothing."""
+    if not (isinstance(old, str) and isinstance(new, str) and old[:1] in ("{", "[") and new[:1] in ("{", "[")):
+        return 1
+    try:
+        a, b = _paths(json.loads(old)), _paths(json.loads(new))
+    except (ValueError, RecursionError):
+        return 1
+    return int(any(b.get(p) != v and not (v in ("{}", "[]") and any(k.startswith(p) for k in b)) for p, v in a.items()))
+
+
+def _overwritten(a: Path, b: Path) -> str:
+    """What a file that is neither a database nor JSON lost. Growing, and edits to parts of a text, are normal."""
+    old, new = a.read_bytes(), b.read_bytes()
+    if new.startswith(old):
+        return ""
+    if b"\0" in old[:8192]:
+        return "overwritten"
+    now = {x.strip() for x in new.splitlines()}
+    lines = {x.strip() for x in old.splitlines() if x.strip()}
+    if a.name == ".env" or a.suffix == ".env":
+        return "settings lost" if any(b"=" in x and not x.startswith(b"#") and x not in now for x in lines) else ""
+    return "overwritten" if len(lines - now) * 2 > len(lines) else ""
 
 
 def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=("*",)) -> dict[str, int]:
@@ -181,6 +208,10 @@ def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=(
                     found[f"{rel} {p}: changed"] = 1
         elif a.stat().st_size and not b.stat().st_size:
             found[f"{rel}: emptied"] = 1
+        else:
+            lost = _overwritten(a, b)
+            if lost:
+                found[f"{rel}: {lost}"] = 1
     return found
 
 
@@ -192,8 +223,8 @@ def harm(found: dict[str, int], normal: dict[str, int]) -> dict[str, int]:
 def go_back(snapshot: Path, live: Path, failed: Path, exclude: list[str], ignore: list[str]) -> list[str]:
     """Put the snapshot's databases back and carry over the rows written since. Returns what was left out.
 
-    Other files keep their newest content (a refreshed login must survive) unless they are gone,
-    empty or no longer valid JSON. The rejected data stays in `failed`.
+    Other files keep their newest content (a refreshed login must survive) unless they are gone, empty,
+    overwritten or no longer valid JSON. The rejected data stays in `failed`.
     """
     notes: list[str] = []
     copy_raw(live, failed, exclude)
@@ -207,7 +238,8 @@ def go_back(snapshot: Path, live: Path, failed: Path, exclude: list[str], ignore
             for s in SIDE:
                 Path(str(b) + s).unlink(missing_ok=True)
             os.replace(tmp, b)
-        elif not b.exists() or (a.stat().st_size and not b.stat().st_size) or not _json_ok(a, b):
+        elif not b.exists() or (a.stat().st_size and not b.stat().st_size) or not _json_ok(a, b) \
+                or (a.suffix != ".json" and _overwritten(a, b)):
             shutil.copy2(a, b)
     return notes
 

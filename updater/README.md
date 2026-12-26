@@ -60,6 +60,10 @@ Good to know:
   of yours called `cache` or `logs` is not copied.
 - A failing probe is repeated until `start_timeout` is over, so it must not mind being run again.
 - Plain upstream, without your changes, is rehearsed as well when the new version fails, to see whose fault it is.
+- In guarded files, more is fine: a longer log, extra JSON fields, edits to part of a text. Lost is: a file gone or empty,
+  a missing JSON field, a changed picture or other binary file, most lines of a text gone, a line gone from a `.env`.
+- Your service has to start from `app`. If the folder there is a real one, `adopt` renames it to
+  `<app>.before-nightkeep` and puts the symlink in its place.
 - The folders in `duty/` carry the names of your changes as `status` shows them.
 - When a duty test fails, the change is suspected first, and the resolver may be called.
 

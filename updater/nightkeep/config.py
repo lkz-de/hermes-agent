@@ -70,6 +70,9 @@ class Config:
             if flat.get(k):
                 flat[k] = path.parent / os.path.expanduser(flat[k])
         flat.setdefault("data", None)
+        url = os.path.expanduser(flat.get("upstream_url", ""))
+        if url and "://" not in url and (path.parent / url).is_dir():       # a local clone
+            flat["upstream_url"] = str((path.parent / url).resolve())
         return cls(**flat)
 
     def env(self, **extra) -> dict:
