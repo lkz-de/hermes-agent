@@ -9,6 +9,8 @@ Rules, all chosen to be fair or harsh, never kind:
 - A "stop" entry (long above / short below a level) fills when the level is touched, at
   the level or the open if worse, plus slippage. Not filled in time = no trade.
 - Stop and target inside the same minute: the stop is assumed to have come first.
+- "Too late" (the price has passed the stop or a target) is tested when a follower enters
+  at an open, on both the open and the fill.
 - When the entry filled inside a minute (not at its open), a stop can fill in that same
   minute but a target cannot.
 - A stop that is jumped fills at the bar's open, not at the stop price. Stops and
@@ -127,11 +129,13 @@ def core(o, h, l, c, i0, side, limit, is_stop, stop, tgts, hold, valid, slip):
     else:
         e_i, e_p = i0, o[i0] * (1 + side * slip)
     # A follower who arrives after the stop or a target would not take the trade.
-    if has_stop and side * (e_p - stop) <= 0:
-        return TOO_LATE, -1, np.nan, ex_i, ex_p, ex_r
-    for t in tgts:
-        if side * (t - e_p) <= 0:
+    # Orders that waited were checked against their own level already.
+    if at_open:
+        if has_stop and side * (min(e_p * side, o[e_i] * side) * side - stop) <= 0:
             return TOO_LATE, -1, np.nan, ex_i, ex_p, ex_r
+        for t in tgts:
+            if side * (t - e_p) <= 0:
+                return TOO_LATE, -1, np.nan, ex_i, ex_p, ex_r
     left = k
     end = e_i + hold
     for i in range(e_i, end):
@@ -171,7 +175,13 @@ class Market:
         self.n = len(self.o)
         # cumulative funding by minute: cum[i] = all settlements at or before minute i's start
         self.cum = np.zeros(self.n)
-        self.has_funding = funding is not None and len(funding) > 0
+        # A missing month of funding must not pass as "funding was zero".
+        self.has_funding = False
+        if funding is not None and len(funding):
+            t = funding.t.to_numpy()
+            t = t[(t >= self.t0) & (t < self.t0 + self.n * MIN)]
+            gaps = np.diff(np.r_[self.t0, np.sort(t), self.t0 + self.n * MIN])
+            self.has_funding = bool(len(t)) and gaps.max() <= 9 * 3_600_000
         if funding is not None and len(funding):
             idx = ((funding.t.to_numpy() - self.t0) // MIN).astype(int)
             ok = (idx >= 0) & (idx < self.n)
@@ -205,7 +215,7 @@ def replay(call, mkt, costs, i0=None):
     if call.entry_type not in ("limit", "stop"):
         raise ValueError("entry_type must be limit or stop")
     if costs.funding and not mkt.has_funding:
-        raise ValueError("funding asked for but no funding data loaded")
+        raise ValueError("funding asked for but funding data is missing or has gaps")
     if i0 is None:
         i0 = mkt.index_after(call.posted_at + costs.delay_s * 1000)
     # Percent levels are measured from the entry level, or from the first price a follower

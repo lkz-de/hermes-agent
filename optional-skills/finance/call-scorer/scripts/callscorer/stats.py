@@ -11,19 +11,24 @@ from .engine import replay, MIN
 
 DAY = 86_400_000
 MIN_BLOCKS = 10
+MIN_EVEN_BLOCKS = 8
 
 
 def block_interval(x, entry_ms, longest_hold_ms, alpha=0.05):
-    """Mean with a t interval over blocks of twice the longest holding time (at least a day).
+    """Mean with a t interval over blocks of twice the longest PLANNED holding time (at least a
+    day); the realised time would be shorter for losers and bias the result.
     Under MIN_BLOCKS blocks there is no interval, so no verdict."""
     from scipy.stats import t
     x = np.asarray(x, float)
     size = max(1, math.ceil(2 * longest_hold_ms / DAY)) * DAY
     u, g = np.unique(np.asarray(entry_ms) // size, return_inverse=True)
     k, m = len(u), x.mean()
-    if k < MIN_BLOCKS:
-        return m, math.nan, math.nan, k
+    b = np.bincount(g)
     e = np.bincount(g, x - m)
+    # Most calls in one burst are one bet, however long the record is. No spread at all
+    # (say, every call stopped out) says nothing about the calls that would not be.
+    if k < MIN_BLOCKS or b.sum() ** 2 / (b ** 2).sum() < MIN_EVEN_BLOCKS or np.ptp(x) < 1e-3:
+        return m, math.nan, math.nan, k
     se = math.sqrt(k / (k - 1) * (e ** 2).sum()) / len(x)
     q = t.ppf(1 - alpha / 2, k - 1)
     return m, m - q * se, m + q * se, k
@@ -79,8 +84,12 @@ def score_source(calls, mkt, costs, reps=None, seed=0, alpha=0.05, min_edge=0.00
     ok = [r for _, r in good]
     net = np.array([r["net"] for r in ok])
     mean, lo, hi, blocks = block_interval(
-        net, [r["entry_ms"] for r in ok], max(r["exit_ms"] - r["entry_ms"] for r in ok), alpha)
-    rm = random_means([c for c, _ in good], mkt, costs, reps, seed)
+        net, [r["entry_ms"] for r in ok], max(c.max_hold_min for c, _ in good) * MIN, alpha)
+    if not lo > 0:
+        reps = min(reps, 200)  # shown for information; only a possible "keep" needs a fine p
+    # A trend rule moved by a few days still rides the same trend, so slow sources get a wider window.
+    window = min(90, max(15, 10 * max(c.max_hold_min for c, _ in good) // 1440))
+    rm = random_means([c for c, _ in good], mkt, costs, reps, seed, window)
     p = (1 + (rm >= mean).sum()) / (1 + len(rm))
     a, b = min(r["entry_ms"] for r in ok), max(r["exit_ms"] for r in ok)
     ia, ib = (a - mkt.t0) // MIN, (b - mkt.t0) // MIN

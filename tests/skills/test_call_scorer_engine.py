@@ -108,3 +108,25 @@ def test_worthless_overlapping_trades_are_rarely_called_good():
 def test_holding_is_compared_on_the_same_capital():
     rows = [dict(entry_ms=i * MIN, exit_ms=(i + 9) * MIN) for i in range(30)]
     assert stats.most_open(rows) == 10
+
+
+def test_no_verdict_when_nearly_all_calls_came_in_one_burst():
+    day = 86_400_000
+    t = np.r_[np.full(80, 0), np.arange(1, 21)] * day
+    x = np.random.default_rng(0).normal(-0.01, 0.01, 100)
+    assert np.isnan(stats.block_interval(x, t, day // 24)[1])
+
+
+def test_no_verdict_when_every_call_ended_the_same():
+    assert np.isnan(stats.block_interval(np.full(40, -0.006), np.arange(40) * 86_400_000, 3_600_000)[1])
+
+
+def test_a_hole_in_the_funding_data_is_an_error():
+    m = market(flat(60 * 24), [(0, 0.0001), (16 * 60 * MIN, 0.0001)])
+    with pytest.raises(ValueError):
+        replay(call(), m, Costs())
+
+
+def test_open_already_past_the_stop_is_too_late_even_if_slippage_hides_it():
+    r = replay(call(stop=100.01), market(flat(20)), Costs(fee=0, slippage=0.001, delay_s=0, funding=False))
+    assert not r["ok"]

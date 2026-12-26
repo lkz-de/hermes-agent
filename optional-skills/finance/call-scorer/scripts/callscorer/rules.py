@@ -422,15 +422,16 @@ def romano_wolf(X, W, alpha=ALPHA):
     """Stepdown on studentised means, H0: mean <= 0. X is days x rules.
 
     One draw of days is used for all rules at once, so their correlation is kept; blocks keep
-    time dependence. The spread is re-estimated inside every bootstrap sample.
+    time dependence. Each rule is scaled by its own bootstrap standard error. This scaling was
+    chosen on noise prices, before any real result: re-estimating the spread inside every sample
+    instead made the test far too strict (about 1% false alarms instead of 5%).
     Returns t, adjusted p, luck bar (5% critical t for the best of all rules)."""
     T, K = X.shape
-    t = tstat(X)
-    Z = ((X - X.mean(0)) / np.maximum(X.std(0), 1e-300)).astype(np.float32)
-    M = W @ Z
-    V = W @ (Z * Z) - M * M
-    S = M / np.sqrt(np.maximum(V, 1e-6)) * np.sqrt(T)
-    del M, V
+    sd = np.maximum(X.std(0), 1e-300)
+    S = W @ ((X - X.mean(0)) / sd).astype(np.float32)
+    se = np.maximum(S.std(0), 1e-12)
+    S /= se
+    t = X.mean(0) / sd / se
     order = np.argsort(-t, kind="stable")
     S = S[:, order]
     np.maximum.accumulate(S[:, ::-1], axis=1, out=S[:, ::-1])  # max over this rule and all weaker ones
