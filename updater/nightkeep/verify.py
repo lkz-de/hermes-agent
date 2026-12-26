@@ -126,17 +126,20 @@ class Checks:
                 names.add(m.group(1))
         return names
 
-    def uses(self, tree: Tree, name: str) -> int:
-        """Mentions outside tests, docs and the definition itself."""
-        out = self.repo.git("grep", "-wIn", name, "HEAD", "--", "*.py", "*.js", "*.ts", "*.tsx", "*.go", "*.rs",
-                            "*.rb", "*.java", "*.toml", "*.yaml", cwd=tree.path, check=False)
-        n = 0
+    def uses(self, tree: Tree, names: set[str]) -> dict[str, int]:
+        """How often each name is mentioned outside tests, docs and its own definition."""
+        count = dict.fromkeys(names, 0)
+        if not names:
+            return count
+        out = self.repo.git("grep", "-wInF", "-f", "-", "HEAD", "--", "*.py", "*.js", "*.ts", "*.tsx", "*.go", "*.rs",
+                            "*.rb", "*.java", "*.toml", "*.yaml", cwd=tree.path, check=False, stdin="\n".join(names) + "\n")
         for ln in out.splitlines():
             parts = ln.split(":", 3)
-            if len(parts) == 4 and not self.is_test(parts[1]) and not re.search(
-                    rf"\b(def|class|func|fn|function)\s+{re.escape(name)}\b", parts[3]):
-                n += 1
-        return n
+            if len(parts) == 4 and not self.is_test(parts[1]):
+                defined = set(re.findall(r"\b(?:def|class|func|fn|function)\s+(\w+)", parts[3]))
+                for w in set(re.findall(r"\w+", parts[3])) & names - defined:
+                    count[w] += 1
+        return count
 
     # -- the real service on a copy of the data --------------------------------
     def service(self, tree: Tree, folder: Path, port: int) -> Problem | None:

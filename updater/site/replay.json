@@ -1,1 +1,27 @@
-{"updated":"26 December 2026","stage":"tuning","note":"The replay on the real Hermes history is being tuned on the November nights. No night is scored yet.","nights":[]}
+{
+"updated": "26 December 2026",
+"stage": "tuning",
+"note": "Tuning on the real Hermes history: the first four November nights went through, by the updater's own checks. The separate judge has not scored any night yet.",
+"nights": [
+{
+"date": "2026-11-10",
+"good": true,
+"text": "updated to that night's newest version, ten patches kept, 8.9 s without an answer. By the updater's own checks, not yet the judge's."
+},
+{
+"date": "2026-11-11",
+"good": true,
+"text": "updated to that night's newest version, ten patches kept, 7.2 s without an answer. By the updater's own checks, not yet the judge's."
+},
+{
+"date": "2026-11-12",
+"good": true,
+"text": "updated to that night's newest version, ten patches kept, 6.9 s without an answer. By the updater's own checks, not yet the judge's."
+},
+{
+"date": "2026-11-13",
+"good": true,
+"text": "updated to that night's newest version, ten patches kept, 7.4 s without an answer. By the updater's own checks, not yet the judge's."
+}
+]
+}

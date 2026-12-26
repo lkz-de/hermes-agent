@@ -50,11 +50,12 @@ pre{background:var(--deep);padding:16px;border-radius:12px;overflow-x:auto;font:
 <pre id="cmd">git clone --depth 1 -b claude/lucid-tesla-31zrh9 https://github.com/lkz-de/hermes-agent nightkeep-try
 python3 nightkeep-try/updater/demo.py</pre><button class="copy" id="copy">Copy the commands</button></section>
 
-<section class="band deep"><h2>What I need from you</h2><p>Nothing blocks the replay. These are for the steps after it.</p><div class="need" id="need"></div></section>
+<section class="band deep"><h2>What I need from you</h2><p>The first item holds up the final comparison. The rest are for the steps after the replay.</p><div class="need" id="need"></div></section>
 <section class="band"><h2>What is proven, and what is not</h2><div class="need" id="state"></div></section></main>
 <script>{
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const need=[
+["Now: a yes or no to two steps for the rivals","The permission system refused both. One: export Hermes at commit 000940c75f (25 December) from the hidden clone so that `hermes update` can be pinned to it. Two: run the rival coding agent for real, as headless Claude on your account, at most $3 a night, so about $138 for 46 nights."],
 ["When the replay works: your list of local changes","What your server really runs is unknown to me. The ten branches are what I test with. Output of git status, git log and git diff against upstream from the server is enough."],
 ["When the replay works: a copy of your database, secrets removed","Until then I test on invented chats, groups and jobs. The updater's own copying step already blanks tokens; I can give you the exact command."],
 ["Before the 14 nights: server access and a yes to switch versions","The updater restarts your gateway each night. I will not install anything until you say so."],
@@ -62,7 +63,7 @@ const need=[
 const state=[
 ["Works now","All ten patches stack cleanly on their 10 November base; their 613 tests pass there. A real Hermes gateway starts on a data copy and answers new chats, streamed chats, old chats with their history, and Signal messages, against a stand-in model."],
 ["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch. 22 automatic tests."],
-["Not proven yet","Any night of the real Hermes history. The hidden nights from 1 December are held by a separate agent and get scored once, at the end. Two unrelated projects come after that."]];
+["Not proven yet","A real conflict solved on the Hermes history, and any night scored by the judge. The hidden nights from 1 December are held by a separate agent and get scored once, at the end. Two unrelated projects come after that."]];
 const cards=a=>a.map(([h,t])=>`<div><h3>${esc(h)}</h3><p class="dim">${esc(t)}</p></div>`).join('');
 $('need').innerHTML=cards(need);$('state').innerHTML=cards(state);
 $('copy').onclick=()=>navigator.clipboard.writeText($('cmd').textContent).then(()=>$('copy').textContent='Copied',()=>$('copy').textContent='Select the text to copy it');

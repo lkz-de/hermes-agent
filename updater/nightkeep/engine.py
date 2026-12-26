@@ -43,7 +43,7 @@ class Engine:
         self.notes: list[str] = []
         self.told: set[tuple[str, str]] = set()
         self.pure: Tree | None = None
-        self.pure_lock = threading.RLock()
+        self.control_lock, self.measured = threading.Lock(), False
 
     # -- set-up ------------------------------------------------------------
     def save(self) -> None:
@@ -293,14 +293,16 @@ class Engine:
             who = next((n for n in names if f"duty/{n}/" in k or k.endswith(f"duty/{n}")), names[-1])
             found.append(Problem("duty", text, who, k))
         # 5. patched code that nothing calls any more
-        before = Tree(Path(self.state["current"]["release"]), "")
-        for n in names:
-            for s in {s for m, k in stack if m == n for s in c.symbols(k)}:
-                if (n, s) not in self.told and c.uses(tree, s) == 0 and c.uses(before, s) > 0:
-                    self.told.add((n, s))   # say it once; after that the tests decide
-                    found.append(Problem("unused", f"The patch changes or adds '{s}', but no code outside the tests uses "
-                                         "it any more in this version. Find where upstream does this job now and make "
-                                         "the patch effective there.", n, s))
+        changed = {n: {s for m, k in stack if m == n for s in c.symbols(k)} for n in names}
+        every = set().union(*changed.values())
+        now = c.uses(tree, every)
+        gone = {s for s in every if not now[s]}
+        gone &= {s for s, k in c.uses(Tree(Path(self.state["current"]["release"]), ""), gone).items() if k}
+        for n, s in ((n, s) for n in names for s in sorted(changed[n] & gone) if (n, s) not in self.told):
+            self.told.add((n, s))   # say it once; after that the tests decide
+            found.append(Problem("unused", f"The patch changes or adds '{s}', but no code outside the tests uses it any "
+                                 "more in this version. Find where upstream does this job now and make the patch "
+                                 "effective there.", n, s))
         found += trial
         if found:
             return found
@@ -378,25 +380,32 @@ class Engine:
         return data.compare(old, new, c.copy_exclude, c.ignore_tables, c.guard_files)
 
     # -- rehearsal ------------------------------------------------------------
-    def normal_changes(self) -> dict[str, int]:
-        """What the version running today changes by itself on a copy. Kept until it is replaced."""
+    def normal_changes(self, again: bool = False) -> dict[str, int]:
+        """What the version running today changes by itself on a copy.
+
+        Carried from release to release; measured afresh to confirm an alarm, at most once a night.
+        """
         cur = self.state["current"]
-        if "normal" not in cur:
-            before, after = self.checks.copy_data("before"), self.checks.copy_data("control")
-            bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"))
-            if bad:
-                raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
-            cur["normal"] = self.compare(before, after)
+        with self.control_lock:
+            if "normal" not in cur or (again and not self.measured):
+                before, after = self.checks.copy_data("before"), self.checks.copy_data("control")
+                bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"))
+                if bad:
+                    raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
+                cur["normal"] = {**cur.get("normal", {}), **self.compare(before, after)}
+                self.measured = True
         return cur["normal"]
 
     def rehearse_once(self, tree: Tree, slot: str) -> Problem | None:
         cfg = self.cfg
-        normal = self.normal_changes()
         before, after = self.checks.copy_data("before"), self.checks.copy_data(slot)
         bad = self.checks.service(tree, after, self.checks.port(slot))
         if bad:
             return bad
-        lost = data.harm(self.compare(before, after), normal)
+        found = self.compare(before, after)
+        lost = data.harm(found, self.normal_changes())
+        if lost:
+            lost = data.harm(found, self.normal_changes(again=True))
         if lost:
             text = "\n".join(f"  {k}: {n}" for k, n in list(lost.items())[:40])
             return Problem("data", "Data that existed before is lost or changed after the update:\n" + text,
@@ -518,7 +527,8 @@ class Engine:
             self.undo()
             raise GiveUp(f"undone after the switch: {why}")
         self.state["previous"] = {k: v for k, v in cur.items() if k != "normal"}
-        self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night}
+        self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night,
+                                 "normal": cur.get("normal", {})}
         del self.state["switching"]
         self.save()
         self.repo.git("update-ref", "refs/nightkeep/release/current", tree.commit)
