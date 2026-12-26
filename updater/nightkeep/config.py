@@ -40,7 +40,7 @@ class Config:
     # resolver
     resolver: str = ""              # reads a task on stdin, edits files in the current folder
     resolver_tries: int = 3
-    resolver_timeout: int = 900
+    resolver_timeout: int = 1200
     night_usd: float = 3.0          # all resolver calls of one night together
     # limits
     test_timeout: int = 900

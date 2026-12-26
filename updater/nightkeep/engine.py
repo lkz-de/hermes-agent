@@ -280,6 +280,8 @@ class Engine:
         self.give_tools(path)
         head = self.repo.sha("HEAD", path)
         r, cost, summary = resolver.call(self.cfg, path, task, self.budget(), left)
+        if r.timed_out and not cost:
+            cost = left             # cut off before it could name its price: count the most it was allowed to spend
         self.spend += cost
         self.log("resolver", patch=name, why=what, ok=r.ok, seconds=round(r.seconds), usd=round(cost, 3), summary=summary)
         if self.repo.sha("HEAD", path) != head:

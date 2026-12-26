@@ -405,3 +405,19 @@ def test_files_overwritten_only_on_the_live_folder_come_back(toy):
     assert t.night("n1")["outcome"] == "undone"
     assert (t.root / "data" / "upload.png").read_bytes().endswith(b"picture")
     works(t)
+
+
+def test_a_resolver_that_is_cut_off_counts_as_its_whole_allowance(tmp_path):
+    from types import SimpleNamespace
+    from nightkeep.engine import Engine, GiveUp
+    n = Engine.__new__(Engine)
+    n.cfg = SimpleNamespace(resolver="sleep 30", night_usd=3.0, env=lambda **k: dict(os.environ))
+    n.spend, n.notes, calls = 1.0, [], []
+    n.repo = SimpleNamespace(sha=lambda *a: "x")
+    n.give_tools, n.budget, n.log = (lambda p: None), (lambda: 0.5), (lambda *a, **k: calls.append(k))
+    with pytest.raises(GiveUp, match="time"):
+        n.ask_model(tmp_path, "p", "task", "conflict")
+    assert n.spend == 3.0 and calls[0]["usd"] == 2.0
+    with pytest.raises(GiveUp, match="budget is used up"):
+        n.ask_model(tmp_path, "p", "task", "conflict")
+    assert len(calls) == 1

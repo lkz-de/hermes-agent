@@ -46,7 +46,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `[limits] port` | First of about 60 free ports for rehearsals. Stay below 32768 |
 | `start_timeout`, `night_seconds` | How long a start and a whole night may take |
 | `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder. `$NK_HOME/resolvers/claude.sh` uses Claude Code |
-| `night_usd` | The most the resolver may spend in one night, $3 unless you change it |
+| `night_usd` | The most the resolver may spend in one night, $3 unless you change it. A try that is cut off counts as the most it was allowed to spend |
 
 Commands run in bash. `test`, `lint`, `setup`, `rehearse_start` and `rehearse_probe` run in the new version's folder.
 Available everywhere: `$NK_HOME` (this folder), `$NK_ROOT` (your settings file's folder), `$NK_APP`, `$NK_LIVE_DATA` and
