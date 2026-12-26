@@ -1,0 +1,25 @@
+{
+  "_readme": "Which message belongs to which signal. Exact ids win over names. Edit freely; names are case-insensitive regular expressions matched, in the order listed here, against the job name, chat name, session title and author tag.",
+  "sources": {
+    "bitbull": {
+      "names": ["bit[\\s_-]?bull"],
+      "chat_ids": [], "session_ids": [], "cron_job_ids": [], "platforms": [], "read_tool_rows": false
+    },
+    "bottom": {
+      "names": ["bottom", "boden[\\s_-]?(prognose|bildung|finder|monitor)", "\\bboden\\b", "tiefpunkt", "zyklustief"],
+      "chat_ids": [], "session_ids": [], "cron_job_ids": [], "platforms": [], "read_tool_rows": false
+    },
+    "scalp_5m": {
+      "names": ["scalp", "\\b5[\\s_-]?(m|min|minuten?|minutes?)\\b"],
+      "chat_ids": [], "session_ids": [], "cron_job_ids": [], "platforms": [], "read_tool_rows": false
+    },
+    "btc_swing": {
+      "names": ["swing"],
+      "chat_ids": [], "session_ids": [], "cron_job_ids": [], "platforms": [], "read_tool_rows": false
+    },
+    "discord": {
+      "names": ["discord"],
+      "chat_ids": [], "session_ids": [], "cron_job_ids": [], "platforms": ["discord"], "read_tool_rows": false
+    }
+  }
+}

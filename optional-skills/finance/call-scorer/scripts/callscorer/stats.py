@@ -1,82 +1,105 @@
-"""Is a source's result better than luck, than random entries, and than holding Bitcoin?"""
-import numpy as np
+"""Is a source's result better than luck, than random entries, and than holding Bitcoin?
+
+Calls from one source overlap and repeat the same bet, so they are not independent.
+Treating them as if they were made worthless multi-day sources look good 10-19% of the
+time in simulation. Everything here therefore works on blocks of time, not single calls.
+"""
+import math
 from dataclasses import replace
+import numpy as np
 from .engine import replay, MIN
 
+DAY = 86_400_000
+MIN_BLOCKS = 10
 
-def cluster_boot(x, day, reps=4000, seed=0, alpha=0.05):
-    """Mean and interval, resampling whole days: calls on one day share one market move."""
+
+def block_interval(x, entry_ms, longest_hold_ms, alpha=0.05):
+    """Mean with a t interval over blocks of twice the longest holding time (at least a day).
+    Under MIN_BLOCKS blocks there is no interval, so no verdict."""
+    from scipy.stats import t
     x = np.asarray(x, float)
-    u, g = np.unique(day, return_inverse=True)
-    s = np.bincount(g, x)
-    n = np.bincount(g)
-    if len(u) < 5:
-        return x.mean(), np.nan, np.nan
-    r = np.random.default_rng(seed).integers(0, len(u), (reps, len(u)))
-    m = s[r].sum(1) / n[r].sum(1)
-    return x.mean(), *np.quantile(m, [alpha / 2, 1 - alpha / 2])
+    size = max(1, math.ceil(2 * longest_hold_ms / DAY)) * DAY
+    u, g = np.unique(np.asarray(entry_ms) // size, return_inverse=True)
+    k, m = len(u), x.mean()
+    if k < MIN_BLOCKS:
+        return m, math.nan, math.nan, k
+    e = np.bincount(g, x - m)
+    se = math.sqrt(k / (k - 1) * (e ** 2).sum()) / len(x)
+    q = t.ppf(1 - alpha / 2, k - 1)
+    return m, m - q * se, m + q * se, k
 
 
-def random_twin(call, mkt, costs, rng, window_days=15):
-    """Same side, distances and holding time, at a random minute near the real call.
+def random_means(calls, mkt, costs, reps, seed=0, window_days=15):
+    """Mean result when ALL calls are moved by one common random offset.
 
-    Levels are moved as percentages of the price when the real follower could enter.
+    One offset for all keeps the source's own clustering. Levels move as percentages of
+    the price a follower would have seen; direction and holding time stay.
     """
-    i0 = mkt.index_after(call.posted_at + costs.delay_s * 1000)
+    i0 = np.array([mkt.index_after(c.posted_at + costs.delay_s * 1000) for c in calls])
+    need = np.array([c.max_hold_min + c.entry_valid_min for c in calls])
     w = window_days * 1440
-    lo = max(0, i0 - w)
-    hi = min(mkt.n - call.max_hold_min - call.entry_valid_min - 1, i0 + w)
+    lo, hi = -min(w, int(i0.min())), min(w, int((mkt.n - need - i0).min()))
     if hi <= lo:
-        return None
-    j = int(rng.integers(lo, hi))
-    ref, new = mkt.o[i0], mkt.o[j]
-    if not (np.isfinite(ref) and np.isfinite(new)):
-        return None
-    k = new / ref
-    c = replace(call, entry=call.entry * k, stop=call.stop * k, targets=[t * k for t in call.targets])
-    return replay(c, mkt, costs, i0=j)
+        return np.array([])
+    out = []
+    for d in np.random.default_rng(seed).integers(lo, hi, reps):
+        r = []
+        for c, i in zip(calls, i0):
+            k = mkt.o[i + d] / mkt.o[i]
+            if not np.isfinite(k):
+                continue
+            t = replay(replace(c, entry=c.entry * k, stop=c.stop * k, targets=[t * k for t in c.targets]),
+                       mkt, costs, i0=int(i + d))
+            if t["ok"]:
+                r.append(t["net"])
+        if r:
+            out.append(np.mean(r))
+    return np.array(out)
 
 
-def score_source(calls, mkt, costs, reps=200, seed=0, alpha=0.05, min_edge=0.0005):
+def most_open(rows):
+    """Largest number of positions open at the same time."""
+    ev = sorted([(r["entry_ms"], 1) for r in rows] + [(r["exit_ms"] + MIN, -1) for r in rows])
+    now = top = 0
+    for _, d in ev:
+        now += d
+        top = max(top, now)
+    return top
+
+
+def score_source(calls, mkt, costs, reps=None, seed=0, alpha=0.05, min_edge=0.0005):
     """alpha should already be divided by the number of sources judged together."""
+    # Too few random repetitions could never reach a small alpha.
+    reps = max(reps or 0, math.ceil(20 / alpha))
     rows = [replay(c, mkt, costs) for c in calls]
     good = [(c, r) for c, r in zip(calls, rows) if r["ok"]]
     out = {"found": len(calls), "scored": len(good), "rows": rows}
     if not good:
         return {**out, "verdict": "not enough calls to tell"}
-    net = np.array([r["net"] for _, r in good])
-    day = np.array([r["entry_ms"] // 86_400_000 for _, r in good])
-    mean, lo, hi = cluster_boot(net, day, seed=seed, alpha=alpha)
-    rng = np.random.default_rng(seed)
-    # Each repetition replaces every call by one random twin that did fill (the real call
-    # filled too); compare whole-source means.
-    def twin(c, tries=40):
-        for _ in range(tries):
-            t = random_twin(c, mkt, costs, rng)
-            if t and t["ok"]:
-                return t["net"]
-        return np.nan
-    sims = np.array([[twin(c) for c, _ in good] for _ in range(reps)])
-    rmean = np.nanmean(sims, 1)
-    p = (1 + (rmean >= mean).sum()) / (1 + len(rmean))
-    a = min(r["entry_ms"] for _, r in good)
-    b = max(r["exit_ms"] for _, r in good)
+    ok = [r for _, r in good]
+    net = np.array([r["net"] for r in ok])
+    mean, lo, hi, blocks = block_interval(
+        net, [r["entry_ms"] for r in ok], max(r["exit_ms"] - r["entry_ms"] for r in ok), alpha)
+    rm = random_means([c for c, _ in good], mkt, costs, reps, seed)
+    p = (1 + (rm >= mean).sum()) / (1 + len(rm))
+    a, b = min(r["entry_ms"] for r in ok), max(r["exit_ms"] for r in ok)
     ia, ib = (a - mkt.t0) // MIN, (b - mkt.t0) // MIN
-    hold = mkt.c[ib] / mkt.o[ia] - 1 - 2 * costs.fee
-    out.update(mean=mean, lo=lo, hi=hi, total=float(net.sum()), gross=float(np.mean([r["gross"] for _, r in good])),
-               win=float((net > 0).mean()), random_mean=float(np.nanmean(rmean)), p_random=float(p),
-               hold=float(hold), start=int(a), end=int(b))
+    # In bitcoin terms, holding bitcoin earns nothing by definition.
+    hold = 0.0 if costs.inverse else float(mkt.c[ib] / mkt.o[ia] - 1 - 2 * costs.fee)
+    top = most_open(ok)
+    out.update(mean=float(mean), lo=float(lo), hi=float(hi), blocks=blocks,
+               gross=float(np.mean([r["gross"] for r in ok])), win=float((net > 0).mean()),
+               total=float(net.sum()), most_open=top, total_per_capital=float(net.sum() / top), hold=hold,
+               random_mean=float(rm.mean()) if len(rm) else math.nan, p_random=float(p), start=a, end=b)
     out["verdict"] = verdict(out, alpha, min_edge)
     return out
 
 
 def verdict(s, alpha, min_edge):
-    """keep: clearly above zero, above random entries and above holding.
+    """keep: clearly above zero and above random entries, and more than holding on the same capital.
     switch off: even the optimistic end of the range is below a useful edge."""
     if not np.isfinite(s["lo"]):
         return "not enough calls to tell"
-    if s["lo"] > 0 and s["p_random"] < alpha and s["total"] > s["hold"]:
-        return "keep (paper only)"
-    if s["hi"] < min_edge:
-        return "switch off"
-    return "not enough calls to tell"
+    if s["lo"] > 0 and s["p_random"] < alpha:
+        return "keep (paper only)" if s["total_per_capital"] > s["hold"] else "beats luck, but not holding Bitcoin"
+    return "switch off" if s["hi"] < min_edge else "not enough calls to tell"

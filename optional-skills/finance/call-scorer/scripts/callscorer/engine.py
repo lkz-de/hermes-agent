@@ -3,14 +3,21 @@
 Rules, all chosen to be fair or harsh, never kind:
 - Nothing happens before posted_at + delay. A market entry fills at the open of the
   first full minute after that, worsened by slippage.
-- A limit entry fills only if price trades strictly THROUGH it, at the limit
-  (or at the open when the bar opens beyond it). Not filled in time = no trade.
+- A limit entry fills only if price trades strictly THROUGH it. Already through it when
+  the follower arrives: it is a market order at the open, with slippage, never worse
+  than the limit.
+- A "stop" entry (long above / short below a level) fills when the level is touched, at
+  the level or the open if worse, plus slippage. Not filled in time = no trade.
 - Stop and target inside the same minute: the stop is assumed to have come first.
-- A target cannot fill in the same minute a limit entry filled; a stop can.
+- When the entry filled inside a minute (not at its open), a stop can fill in that same
+  minute but a target cannot.
 - A stop that is jumped fills at the bar's open, not at the stop price. Stops and
   timed exits are market orders and pay slippage. Targets are limit orders and do not.
-- Funding is charged at each settlement strictly after entry and up to exit.
+- Funding is charged at each settlement after the entry minute, up to and including the
+  moment of exit. A position opened in a settlement minute counts as opened after it.
 - Several targets: equal parts, stop unchanged.
+- A call whose whole entry window plus holding time does not fit in the data is not
+  scored, even if it closed early: otherwise only the quick outcomes would be counted.
 """
 from dataclasses import dataclass, field, asdict
 import math
@@ -52,6 +59,7 @@ class Call:
     side: int                 # +1 long, -1 short
     symbol: str = "BTCUSDT"
     entry: float = math.nan   # nan = market
+    entry_type: str = "limit" # "limit", or "stop" for a breakout entry
     stop: float = math.nan
     targets: list = field(default_factory=list)
     max_hold_min: int = 1440
@@ -63,63 +71,72 @@ class Call:
 
 
 @njit(cache=True)
-def core(o, h, l, c, i0, side, limit, stop, tgts, hold, valid, slip):
-    """-> status, entry index, entry price, exit index (last part), mean exit price*,
-    parts closed at stop, at target, at time. *weights are equal parts.
-    exits holds (index, price) per part."""
+def core(o, h, l, c, i0, side, limit, is_stop, stop, tgts, hold, valid, slip):
+    """-> status, entry index, entry price, exit index / price / reason per equal part.
+    Reasons: 1 stop, 2 target, 3 time."""
     n = len(o)
     k = max(len(tgts), 1)
     ex_i = np.full(k, -1, np.int64)
     ex_p = np.full(k, np.nan)
-    ex_r = np.zeros(k, np.int64)  # 1 stop, 2 target, 3 time
-    e_i = -1
-    e_p = np.nan
-    is_limit = not np.isnan(limit)
-    if i0 < 0 or i0 >= n:
+    ex_r = np.zeros(k, np.int64)
+    e_i, e_p = -1, np.nan
+    pending = not np.isnan(limit)
+    has_stop = not np.isnan(stop)
+    need = hold + (valid if pending else 0)
+    if i0 < 0 or i0 + need > n or np.isnan(o[i0]):
         return NO_DATA, e_i, e_p, ex_i, ex_p, ex_r
-    if np.isnan(o[i0]):
-        return NO_DATA, e_i, e_p, ex_i, ex_p, ex_r
-    if is_limit:
-        if (not np.isnan(stop)) and side * (limit - stop) <= 0:
+    ref = limit if pending else np.nan
+    for t in tgts:  # levels that contradict each other or the entry
+        if (has_stop and side * (t - stop) <= 0) or (pending and side * (t - ref) <= 0):
             return BAD_LEVELS, e_i, e_p, ex_i, ex_p, ex_r
-        for t in tgts:
-            if side * (t - limit) <= 0:
-                return BAD_LEVELS, e_i, e_p, ex_i, ex_p, ex_r
+    if pending and has_stop and side * (limit - stop) <= 0:
+        return BAD_LEVELS, e_i, e_p, ex_i, ex_p, ex_r
+    at_open = True
+    if pending:
+        # d > 0: price must still move by d in favour of a stop entry / against a limit entry
+        w = side if is_stop else -side
         for i in range(i0, i0 + valid):
-            if i >= n or np.isnan(o[i]):
+            if np.isnan(o[i]):
                 return NO_DATA, e_i, e_p, ex_i, ex_p, ex_r
-            if side * (o[i] - limit) <= 0:
+            first = i == i0
+            d = w * (o[i] - limit)
+            if is_stop:
+                if d >= 0:
+                    e_i, e_p = i, o[i] * (1 + side * slip)
+                elif w * ((h[i] if side > 0 else l[i]) - limit) >= 0:
+                    e_i, e_p, at_open = i, limit * (1 + side * slip), False
+            elif first and d >= 0:
+                px = o[i] * (1 + side * slip)
+                e_i, e_p = i, (min(px, limit) if side > 0 else max(px, limit))
+            elif d > 0:
                 e_i, e_p = i, o[i]
-                break
-            if (side > 0 and l[i] < limit) or (side < 0 and h[i] > limit):
-                e_i, e_p = i, limit
+                if has_stop and side * (o[i] - stop) <= 0:
+                    # resting order and its stop both jumped: a real loss, not a missed trade
+                    px = o[i] * (1 - side * slip)
+                    for j in range(k):
+                        ex_i[j], ex_p[j], ex_r[j] = i, px, 1
+                    return OK, i, limit, ex_i, ex_p, ex_r
+            elif w * ((l[i] if side > 0 else h[i]) - limit) > 0:
+                e_i, e_p, at_open = i, limit, False
+            if e_i >= 0:
                 break
         if e_i < 0:
             return NOT_FILLED, e_i, e_p, ex_i, ex_p, ex_r
-        at_open = e_p == o[e_i] and side * (o[e_i] - limit) <= 0
     else:
-        e_i = i0
-        e_p = o[i0] * (1 + side * slip)
-        at_open = True
-    # A follower who arrives after the stop or first target would not take the trade.
-    if (not np.isnan(stop)) and side * (e_p - stop) <= 0:
+        e_i, e_p = i0, o[i0] * (1 + side * slip)
+    # A follower who arrives after the stop or a target would not take the trade.
+    if has_stop and side * (e_p - stop) <= 0:
         return TOO_LATE, -1, np.nan, ex_i, ex_p, ex_r
     for t in tgts:
         if side * (t - e_p) <= 0:
             return TOO_LATE, -1, np.nan, ex_i, ex_p, ex_r
     left = k
     end = e_i + hold
-    if end > n:
-        # the trade might still be open at the seal; decide only if it closes first
-        end_known = False
-        end = n
-    else:
-        end_known = True
     for i in range(e_i, end):
         if np.isnan(o[i]):
             return NO_DATA, e_i, e_p, ex_i, ex_p, ex_r
         first = i == e_i
-        if not np.isnan(stop):
+        if has_stop:
             gap = (not first) and side * (o[i] - stop) <= 0
             hit = l[i] <= stop if side > 0 else h[i] >= stop
             if gap or hit:
@@ -136,8 +153,6 @@ def core(o, h, l, c, i0, side, limit, stop, tgts, hold, valid, slip):
                         left -= 1
             if left == 0:
                 return OK, e_i, e_p, ex_i, ex_p, ex_r
-    if not end_known:
-        return NO_DATA, e_i, e_p, ex_i, ex_p, ex_r
     px = c[end - 1] * (1 - side * slip)
     for j in range(k):
         if ex_i[j] < 0:
@@ -154,7 +169,7 @@ class Market:
         self.n = len(self.o)
         # cumulative funding by minute: cum[i] = all settlements at or before minute i's start
         self.cum = np.zeros(self.n)
-        # A minute without price is NaN; the running total must not be poisoned by it.
+        self.has_funding = funding is not None and len(funding) > 0
         if funding is not None and len(funding):
             idx = ((funding.t.to_numpy() - self.t0) // MIN).astype(int)
             ok = (idx >= 0) & (idx < self.n)
@@ -183,21 +198,31 @@ def part_return(side, e_p, x_p, fund, costs):
 def replay(call, mkt, costs, i0=None):
     if call.side not in (1, -1):
         raise ValueError("side must be +1 or -1")
+    if call.max_hold_min < 1 or call.entry_valid_min < 1:
+        raise ValueError("holding time and entry window must be at least one minute")
+    if call.entry_type not in ("limit", "stop"):
+        raise ValueError("entry_type must be limit or stop")
+    if costs.funding and not mkt.has_funding:
+        raise ValueError("funding asked for but no funding data loaded")
+    tg = np.array([float(x) for x in call.targets], float)
+    if np.isnan(tg).any():
+        raise ValueError("a target is not a number")
     if i0 is None:
         i0 = mkt.index_after(call.posted_at + costs.delay_s * 1000)
-    tg = np.array([float(x) for x in call.targets], float)
     st, ei, ep, xi, xp, xr = core(mkt.o, mkt.h, mkt.l, mkt.c, i0, call.side, float(call.entry),
-                                  float(call.stop), tg, int(call.max_hold_min),
-                                  int(call.entry_valid_min), costs.slippage)
+                                  call.entry_type == "stop", float(call.stop), tg,
+                                  int(call.max_hold_min), int(call.entry_valid_min), costs.slippage)
     out = {"id": call.id, "source": call.source, "status": STATUS[st], "ok": st == OK}
     if st != OK:
         return out
     g = fe = fu = 0.0
-    for i, p in zip(xi, xp):
-        a, b, f = part_return(call.side, ep, p, mkt.cum[i] - mkt.cum[ei], costs)
+    for i, p, r in zip(xi, xp, xr):
+        # a timed exit happens at the END of its last minute, so a settlement there counts
+        fi = min(i + 1, mkt.n - 1) if r == 3 else i
+        a, b, f = part_return(call.side, ep, p, mkt.cum[fi] - mkt.cum[ei], costs)
         g, fe, fu = g + a / len(xi), fe + b / len(xi), fu + f / len(xi)
     names = {1: "stop", 2: "target", 3: "time"}
-    out.update(entry_ms=mkt.t0 + ei * MIN, exit_ms=mkt.t0 + int(xi.max()) * MIN, entry_price=ep,
+    out.update(entry_ms=mkt.t0 + int(ei) * MIN, exit_ms=mkt.t0 + int(xi.max()) * MIN, entry_price=float(ep),
                exits=[(mkt.t0 + int(i) * MIN, float(p), names[int(r)]) for i, p, r in zip(xi, xp, xr)],
-               gross=g, fees=fe, funding=fu, net=g - fe - fu)
+               gross=float(g), fees=float(fe), funding=float(fu), net=float(g - fe - fu))
     return out
