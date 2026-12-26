@@ -76,6 +76,7 @@ class Repo:
 
     def pick(self, cwd: Path, commit: str) -> list[str] | None:
         """Cherry-pick. None = applied, [] = nothing left to apply, else the conflicted files."""
+        self.remembered = False     # True = it conflicted, and rerere knew every answer
         r = self.try_git("cherry-pick", "--allow-empty", "--keep-redundant-commits", commit, cwd=cwd)
         if r.ok:
             return None if self.git("diff", "--name-only", "HEAD^", "HEAD", cwd=cwd) else []
@@ -86,6 +87,7 @@ class Repo:
             # rerere already knew the answer to every conflict
             self.git("cherry-pick", "--continue", "--no-edit", cwd=cwd) if self.staged(cwd) \
                 else self.git("commit", "--allow-empty", "--no-edit", cwd=cwd)
+            self.remembered = True
             return None
         raise Stop(f"cherry-pick failed: {r.tail(500)}")
 

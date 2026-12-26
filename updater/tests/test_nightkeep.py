@@ -148,6 +148,18 @@ def test_conflict_is_resolved_once(toy, tmp_path):
     works(t)
 
 
+def test_a_remembered_answer_still_counts_as_repaired(toy, tmp_path):
+    """The tip is broken, so the stack is built a second time, below it, from remembered answers."""
+    fix = "import sys,re; sys.stdin.read(); s=open('greet.py').read(); " \
+          "s=re.sub(r'<{7}.*?>{7}[^\\n]*\\n','PREFIX = \"good day\"  # new\\n',s,flags=re.S); open('greet.py','w').write(s)"
+    t = toy(resolver(tmp_path, fix))
+    good = t.edit("touch same line", "greet.py", 'PREFIX = "hello"', 'PREFIX = "hello"  # new')
+    t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], r["patches"]["polite"]) == ("advanced", good, "repaired"), r
+    works(t)
+
+
 def test_asks_only_after_several_stuck_nights(toy):
     t = toy()
     t.commit("rename", RENAME)

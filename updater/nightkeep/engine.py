@@ -148,6 +148,8 @@ class Engine:
                     raise GiveUp(f"{name} conflicts")
                 self.resolve(path, target, name, commit, files)
                 touched[name] = "repaired"
+            elif self.repo.remembered:
+                touched[name] = "repaired"
             self.repo.label(path, name)
         old = Path(cur["release"]) / ".nk" / "duty"
         if old.is_dir():
