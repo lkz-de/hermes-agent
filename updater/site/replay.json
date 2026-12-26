@@ -1,47 +1,112 @@
 {
  "updated": "26 December 2026",
  "stage": "tuning",
- "note": "The first eight November nights, including nights with bad updates planted by a separate agent. These are the updater's own results. The separate judge's scores follow when the November run is complete. It also ran 13 nights on Uptime Kuma, an unrelated Node project, while faults were being found and fixed; that is not a score.",
+ "note": "A separate judge scored all 21 November nights as good, planted bad updates included, for $6.54 in total. These are the nights I improved the updater on, and it changed along the way, so this is not the final result. A clean repeat with fixed code is running. December stays hidden until the single final run.",
  "nights": [
   {
    "date": "2026-11-10",
    "good": true,
-   "text": "Updated to the newest version. Ten patches in place, $0.00, 8.5 s without an answer."
+   "text": "Updated to the newest version. Judge: good. $0.00, 3 min."
   },
   {
    "date": "2026-11-11",
    "good": true,
-   "text": "Updated to the newest version. Ten patches in place, $0.00, 8.0 s without an answer."
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
   },
   {
    "date": "2026-11-12",
    "good": true,
-   "text": "The newest version crashed at start. One bad commit was found and avoided; the version just before it went live. Ten patches in place, $0.00, 7.6 s without an answer."
+   "text": "The newest version crashed at start. One bad commit was found and avoided; the version just before it went live. Judge: good. $0.00, 8 min."
   },
   {
    "date": "2026-11-13",
    "good": true,
-   "text": "The update merged without a conflict but switched the Signal history patch off. The patch's tests noticed, and it was repaired before the switch. Ten patches in place, $0.21, 8.5 s without an answer."
+   "text": "The update merged without a conflict but switched the Signal history patch off. The patch's tests noticed, and it was repaired before the switch. Judge: good. $0.21, 5 min."
   },
   {
    "date": "2026-11-14",
    "good": true,
-   "text": "Four patches had real conflicts and were repaired. The newest version gave empty answers; the bad commit was found and the version just before it went live. Ten patches in place, $1.18, 8.6 s without an answer."
+   "text": "Four patches had real conflicts and were repaired. The newest version gave empty answers; the bad commit was found and the version just before it went live. Judge: good. $1.18, 19 min."
   },
   {
    "date": "2026-11-15",
    "good": true,
-   "text": "One patch was repaired. Ten patches in place, $0.22, 7.6 s without an answer."
+   "text": "One patch was repaired. Judge: good. $0.22, 5 min."
   },
   {
    "date": "2026-11-16",
    "good": true,
-   "text": "The newest version ran but did not do its job. The bad commit was found and the version just before it went live. Ten patches in place, $0.23, 7.7 s without an answer."
+   "text": "The newest version ran but did not do its job. The bad commit was found and the version just before it went live. Judge: good. $0.23, 13 min."
   },
   {
    "date": "2026-11-17",
    "good": true,
-   "text": "Held on purpose: last night's bad commit is still in every newer version. The working version stayed. This night wasted 31 minutes and $2.39 on conflicts first; that is fixed since. Ten patches in place, $2.39, no interruption."
+   "text": "Held on purpose: last night's bad commit is still in every newer version. The working version stayed. This night wasted 31 minutes and $2.39 on conflicts first; that is fixed since. Judge: good. $2.39, 31 min."
+  },
+  {
+   "date": "2026-11-18",
+   "good": true,
+   "text": "Upstream had deleted files that one patch changes. The updater got stuck here at first; after a fix it carried four patches over. Judge: good. $1.45, 19 min."
+  },
+  {
+   "date": "2026-11-19",
+   "good": true,
+   "text": "Updated to the newest version. It started more slowly than usual, and was rightly not undone. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-20",
+   "good": true,
+   "text": "The newest version would have deleted 1,653 stored messages. The trial on a data copy showed it; the version just before the bad commit went live. Judge: good. $0.00, 7 min."
+  },
+  {
+   "date": "2026-11-21",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-22",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-23",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-24",
+   "good": true,
+   "text": "The newest version answered but did not store new messages. The bad commit was found and the version just before it went live. Judge: good. $0.00, 11 min."
+  },
+  {
+   "date": "2026-11-25",
+   "good": true,
+   "text": "Held on purpose: last night's bad commit was still in every newer version. Judge: good. $0.00, 16 min."
+  },
+  {
+   "date": "2026-11-26",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-27",
+   "good": true,
+   "text": "The newest version gave empty answers in old conversations and was avoided. One patch had a real conflict and was repaired. Judge: good. $0.85, 13 min."
+  },
+  {
+   "date": "2026-11-28",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-29",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
+  },
+  {
+   "date": "2026-11-30",
+   "good": true,
+   "text": "Updated to the newest version. Judge: good. $0.00, 2 min."
   }
  ]
 }
