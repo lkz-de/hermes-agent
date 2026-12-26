@@ -133,6 +133,9 @@ class Engine:
         with lock(self.cfg.state / "lock"):
             t0 = time.time()
             self.recover()
+            if self.cfg.probe and not self.healthy(10):
+                self.log("found_down")
+                self.make_sure_it_runs("", "")      # first the service, then the update
             outcome, reason, asked = "held", "", []
             try:
                 outcome, reason = self.advance()

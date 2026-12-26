@@ -331,3 +331,17 @@ def test_adopt_refuses_a_setup_that_cannot_pass_its_own_rehearsal(toy):
     r = t.nk("adopt", str(t.root / "mine"))
     assert r.returncode == 1 and "fails its own rehearsal" in r.stdout, r.stdout + r.stderr
     works(t)
+
+
+def test_a_service_found_down_is_started_before_the_long_work(toy, tmp_path):
+    seen = tmp_path / "seen"
+    t = toy()
+    t.config.write_text(t.config.read_text().replace("[commands]\n", "[commands]\nsetup = \"" + sys.executable +
+                        f" {t.root}/probe.py {t.port} && touch {seen}; true\"\n"))
+    import subprocess
+    subprocess.run(f"kill $(cat {t.root}/pid)", shell=True, check=True)
+    tip = t.commit("next", {"a": "1"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    assert seen.exists(), "the service was still down while the update was being prepared"
+    works(t)
