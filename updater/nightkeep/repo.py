@@ -91,9 +91,6 @@ class Repo:
             return None
         raise Stop(f"cherry-pick failed: {r.tail(500)}")
 
-    def abort_pick(self, cwd: Path) -> None:
-        self.git("cherry-pick", "--abort", cwd=cwd)
-
     def drop_deleted(self, cwd: Path) -> list[str]:
         """Conflicted files that the new version no longer has: follow upstream and delete them."""
         stages: dict[str, set[str]] = {}

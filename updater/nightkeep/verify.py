@@ -21,6 +21,12 @@ from .repo import Repo
 from .util import Result, kill_group, run, sweep
 
 
+# def x, class X, func x, export async function x, exports.x =, module.exports.x =
+DEFINES = (r"(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:def|class|func|fn|function)\s+|"
+           r"(?:module\.)?exports\.(?=\w+\s*=))(\w+)")
+SOURCES = [f"*.{x}" for x in ("py js mjs cjs jsx ts mts tsx vue svelte go rs rb java kt php cs toml yaml").split()]
+
+
 @dataclass
 class Problem:
     kind: str            # setup | names | test | duty | unused | start | data | upstream
@@ -121,8 +127,8 @@ class Checks:
         diff = self.repo.git("diff", f"{commit}^", commit, "--", *files)
         names = set()
         for ln in diff.splitlines():
-            m = re.match(r"^(?:@@.*@@\s*|\+\s*)(?:async\s+)?(?:def|class|func|fn|function)\s+([A-Za-z_]\w{3,})", ln)
-            if m:
+            m = re.match(r"^(?:@@.*@@\s*|\+\s*)" + DEFINES, ln)
+            if m and len(m.group(1)) > 3:
                 names.add(m.group(1))
         return names
 
@@ -131,12 +137,11 @@ class Checks:
         count = dict.fromkeys(names, 0)
         if not names:
             return count
-        out = self.repo.git("grep", "-wInF", "-f", "-", "HEAD", "--", "*.py", "*.js", "*.ts", "*.tsx", "*.go", "*.rs",
-                            "*.rb", "*.java", "*.toml", "*.yaml", cwd=tree.path, check=False, stdin="\n".join(names) + "\n")
+        out = self.repo.git("grep", "-wInF", "-f", "-", "HEAD", "--", *SOURCES, cwd=tree.path, check=False, stdin="\n".join(names) + "\n")
         for ln in out.splitlines():
             parts = ln.split(":", 3)
             if len(parts) == 4 and not self.is_test(parts[1]):
-                defined = set(re.findall(r"\b(?:def|class|func|fn|function)\s+(\w+)", parts[3]))
+                defined = set(re.findall(DEFINES, parts[3]))
                 for w in set(re.findall(r"\w+", parts[3])) & names - defined:
                     count[w] += 1
         return count

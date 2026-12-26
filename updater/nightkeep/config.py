@@ -35,12 +35,13 @@ class Config:
     duty_test: str = ""             # runs the files in $NK_TESTS from the duty folder
     # data
     guard_files: list[str] = field(default_factory=lambda: ["*"])   # files other than databases that must survive
-    ignore_tables: list[str] = field(default_factory=list)
+    ignore_tables: list[str] = field(default_factory=list)      # "table", or "table.column" for values that may change
     copy_exclude: list[str] = field(default_factory=lambda: ["logs", "cache", "*.lock", "*.sock", "*.pid"])
     # resolver
     resolver: str = ""              # reads a task on stdin, edits files in the current folder
     resolver_tries: int = 3
     resolver_timeout: int = 900
+    night_usd: float = 3.0          # all resolver calls of one night together
     # limits
     test_timeout: int = 900
     start_timeout: int = 90
@@ -48,7 +49,7 @@ class Config:
     night_seconds: int = 2400
     ask_after_nights: int = 3
     keep_releases: int = 4
-    port: int = 39871
+    port: int = 29871               # rehearsals use this one and the 60 above it
 
     @classmethod
     def load(cls, path: str | os.PathLike) -> "Config":

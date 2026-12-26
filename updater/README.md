@@ -4,7 +4,8 @@ Keeps a modified open-source project up to date. Every night it takes in the new
 changes back on top, tries the result on a copy of your real data, switches over, and goes back by itself if the
 new version is not healthy. It is plain Python 3.11+, with no packages to install.
 
-`hermes/` is a finished setup for a customised Hermes Agent. For any other project you write one settings file.
+`hermes/` is a finished setup for a customised Hermes Agent, and `examples/uptime-kuma/` one for a Node project. For
+any other project you write one settings file.
 
 ## One night
 
@@ -37,7 +38,9 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `test` | Run the test files named in `$NK_TESTS` |
 | `[tests] duty_dir, duty_test` | A folder `duty/<change name>/` of tests, and the command that runs them |
 | `[data] guard_files` | Files, besides SQLite databases, whose content must survive |
+| `[data] ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
 | `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder |
+| `night_usd` | The most the resolver may spend in one night, $3 unless you change it |
 
 The better `probe` and the duty tests are, the more Nightkeep can notice. A change without any test can break
 without a conflict and without anyone noticing.

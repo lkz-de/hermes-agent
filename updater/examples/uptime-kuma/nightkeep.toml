@@ -1,0 +1,52 @@
+# Nightkeep profile for a customised Uptime Kuma 3 with SQLite. Paths are relative to this file.
+# Needs on PATH: the Node version that package.json asks for (>= 26.2), npm, git.
+[project]
+name = "uptime-kuma"
+state = "~/.nightkeep/uptime-kuma"
+app = "~/.nightkeep/uptime-kuma/app"
+data = "~/uptime-kuma-data"
+
+[upstream]
+url = "https://github.com/louislam/uptime-kuma"
+branch = "master"
+
+[commands]
+setup = "npm ci --no-audit --no-fund --loglevel=error && node --run build"
+# Undefined names, missing modules, exports that do not exist, wrong number of arguments. One finding per line,
+# written as path:line:column with paths relative to the release, so that it can be compared with plain upstream.
+lint = '''npx eslint --no-eslintrc --quiet --format unix --env node,es2022,browser \
+ --parser-options ecmaVersion:latest,sourceType:module --rule '{"no-undef":2}' --ext .js server | sed "s#^$PWD/##" | grep '^server/'; \
+npx tsc --ignoreConfig --noEmit --allowJs --checkJs --skipLibCheck --esModuleInterop --module nodenext \
+ --moduleResolution nodenext --target esnext --types node --strict false --pretty false server/server.js \
+ | grep -E 'TS(2304|2305|2307|2552|2554)' | sed -E 's/^([^(]+)\(([0-9]+),([0-9]+)\)/\1:\2:\3/' '''
+test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 TEST_BACKEND=1 \
+ node --import=tsx --test --test-reporter="$NK_ROOT/reporter.mjs" $NK_TESTS'''
+start = 'bash "$NK_ROOT/service.sh" start'
+stop = 'bash "$NK_ROOT/service.sh" stop'
+probe = 'node "$NK_ROOT/probe.mjs" live "$NK_LIVE_DATA" "${KUMA_PORT:-3001}"'
+rehearse_start = 'exec bash "$NK_ROOT/rehearse.sh"'
+rehearse_probe = 'node "$NK_ROOT/probe.mjs" rehearsal "$NK_DATA" "$NK_PORT"'
+sanitize = 'node "$NK_ROOT/sanitize.mjs" "$NK_DATA"'
+
+[tests]
+failed_line = '^FAILED (.+)$'
+# critical_tests stays empty: Kuma's own unit tests of the check loop broke in October 2026 with the check loop intact,
+# and would have held back every later version. The probe and the duty tests cover the check loop for real.
+duty_dir = "duty"
+duty_test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 KUMA_DUTY_PORT="${KUMA_DUTY_PORT:-28970}" \
+ node --test --test-concurrency=1 --test-reporter="$NK_ROOT/reporter.mjs" $(find $NK_TESTS -name '*.test.mjs')'''
+
+[data]
+guard_files = ["db-config.json", "upload/*", "docker-tls/*"]
+# Kuma updates these running totals with every check, and a new minimum or maximum comes by chance. The price: lost
+# rows of the uptime charts are not noticed, and after going back the totals of the last minutes are missing.
+ignore_tables = ["stat_*"]
+copy_exclude = ["error.log", "*.lock", "*.sock", "*.pid"]
+
+[limits]
+start_timeout = 90
+soak_seconds = 10
+port = 28020
+
+[resolver]
+resolver = "bash \"$NK_ROOT/../../resolvers/claude.sh\""

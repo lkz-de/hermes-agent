@@ -11,6 +11,10 @@ from pathlib import Path
 MAGIC = b"SQLite format 3\0"
 SIDE = ("-wal", "-shm", "-journal")
 JSON_LIMIT = 8_000_000
+# Where frameworks note which schema changes they made (knex, Django, Alembic, Rails, Prisma, Flyway, goose, ...).
+# These rows belong to the schema, not to the owner: carried into an older schema they would make the next update skip
+# a change that is not there.
+LEDGERS = ("*migration*", "alembic_version*", "*schema_version*", "*schema_history*", "*db_version*", "databasechangelog*")
 
 
 def is_sqlite(p: Path) -> bool:
@@ -116,7 +120,7 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
                              f"and o.{_q(key[0])} is not null").fetchone()[0]
             if lost:
                 found[f"{t}: lost"] = lost
-            rest = [x for x in common if x not in key]
+            rest = [x for x in common if x not in key and not any(fnmatch.fnmatch(f"{t}.{x}", i) for i in ignore)]
             for i in range(0, len(rest), 50):
                 part = rest[i:i + 50]
                 sums = ",".join(f"coalesce(sum(o.{_q(x)} is not n.{_q(x)}),0)" for x in part)
@@ -245,7 +249,7 @@ def carry_rows(source: Path, target: Path, ignore: list[str]) -> list[str]:
     except sqlite3.Error as e:
         return [f"{source.name}: new rows unreadable ({e})"]
     for t in ours:
-        if t not in theirs or any(fnmatch.fnmatch(t, i) for i in ignore):
+        if t not in theirs or any(fnmatch.fnmatch(t, i) for i in ignore) or any(fnmatch.fnmatch(t.lower(), i) for i in LEDGERS):
             continue
         try:
             cols, key = _columns(c, "main", t)

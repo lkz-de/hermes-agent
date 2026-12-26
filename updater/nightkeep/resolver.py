@@ -65,9 +65,9 @@ def repair_task(repo: Repo, name: str, original: str, carried: str, evidence: st
             f"\n=== The patch as the owner wrote it ===\n{show(repo, original)}\n")
 
 
-def call(cfg: Config, cwd: Path, task: str, timeout: float) -> tuple[Result, float, str]:
+def call(cfg: Config, cwd: Path, task: str, timeout: float, usd: float) -> tuple[Result, float, str]:
     """Run the resolver. Returns (result, dollars, summary)."""
-    r = run(cfg.resolver, cwd=cwd, env=cfg.env(NK_RELEASE=cwd), timeout=timeout, stdin=task)
+    r = run(cfg.resolver, cwd=cwd, env=cfg.env(NK_RELEASE=cwd, NK_BUDGET_USD=f"{usd:.2f}"), timeout=timeout, stdin=task)
     cost, text = 0.0, r.out
     try:
         obj = json.loads(r.out[r.out.index("{"):r.out.rindex("}") + 1])

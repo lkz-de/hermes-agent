@@ -20,7 +20,7 @@ def config(inst: Path) -> Config:
     cfg.upstream_url, cfg.upstream_branch = info["upstream"], info.get("branch", "main")
     cfg.start, cfg.stop = f"'{inst}/svc' start", f"'{inst}/svc' stop"
     cfg.probe = f"python3 \"$NK_ROOT/probe.py\" live '{inst}/data' {info['gateway_port']}"
-    cfg.port = info["gateway_port"] + 5000
+    cfg.port = 20000 + info["gateway_port"] % 10000      # below the range Linux uses for outgoing connections
     cfg.soak_seconds = 5
     return cfg
 

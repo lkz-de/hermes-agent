@@ -1,6 +1,7 @@
 """Whole nights on a toy project: real git, real processes, a real SQLite file."""
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -211,7 +212,7 @@ def test_killed_in_the_middle_of_a_switch(toy, stage):
     t = toy()
     tip = t.commit("next", {"a": "1"})
     r = t.night("n1", NK_TEST_CRASH=stage)
-    assert "crashed" in r
+    assert "crashed" in r, (r["outcome"], r["reason"])
     r = t.night("n2")
     assert (r["outcome"], r["base"]) == ("advanced", tip), r
     works(t)
@@ -224,6 +225,69 @@ def test_back_goes_to_the_previous_version(toy):
     assert t.nk("back").returncode == 0
     works(t)
     assert not (t.root / "app" / "a").exists()
+
+
+def test_back_keeps_what_the_owner_did_since(toy):
+    """The old version can read the new data, so nothing is restored: later edits stay and nothing doubles."""
+    t = toy()
+    t.commit("next", {"a": "1"})
+    t.night("n1")
+    db = sqlite3.connect(t.root / "data" / "app.db")
+    db.execute("update notes set body = 'edited later' where id = 7")
+    db.commit()
+    before = db.execute("select count(*) from notes where body like 'old%'").fetchone()
+    assert t.nk("back").returncode == 0
+    assert db.execute("select body from notes where id = 7").fetchone() == ("edited later",)
+    assert db.execute("select count(*) from notes where body like 'old%'").fetchone() == before
+
+
+def test_a_restored_schema_does_not_get_the_newer_migration_log(tmp_path):
+    from nightkeep.data import carry_rows
+    for name, more in (("old", ""), ("new", "insert into knex_migrations values (2, 'add column'); alter table notes add x;"
+                                            "insert into notes values (2, 'written since', null);")):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript("create table notes (id integer primary key, body); insert into notes values (1, 'a');"
+                         "create table knex_migrations (id integer primary key, name);"
+                         "insert into knex_migrations values (1, 'start');" + more)
+        db.close()
+    assert carry_rows(tmp_path / "new", tmp_path / "old", []) == []
+    db = sqlite3.connect(tmp_path / "old")
+    assert db.execute("select * from knex_migrations").fetchall() == [(1, "start")]
+    assert db.execute("select body from notes").fetchall() == [("a",), ("written since",)]
+
+
+def test_a_probe_that_needs_the_patches_does_not_make_every_version_look_broken(toy):
+    """Plain upstream can never pass here, so it is no yardstick; the bad commit is found with the patches on."""
+    t = toy()
+    probe = t.root / "probe.py"
+    probe.write_text(probe.read_text().replace('"ANN" in t.upper()', '"GOOD DAY ANN" in t'))
+    t.commit("good 1", {"a": "1"})
+    good = t.commit("good 2", {"a": "2"})
+    t.edit("silent reply", "app.py", 'out = greeting(self.path.strip("/")).encode()', 'out = b""')
+    t.commit("later", {"a": "3"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    assert "silent reply" in " ".join(r["notes"])
+    works(t)
+
+
+def test_spending_stops_at_the_nightly_limit(toy, tmp_path):
+    t = toy(resolver(tmp_path, f"import sys, os; sys.stdin.read(); open({str(tmp_path / 'calls')!r}, 'a').write("
+                               "os.environ['NK_BUDGET_USD'] + ' '); print('{\"total_cost_usd\": 2.0, \"result\": \"SUMMARY: no idea\"}')"))
+    t.commit("rename", RENAME)
+    assert t.night("n1")["spend_usd"] == 4.0
+    assert (tmp_path / "calls").read_text().split() == ["3.00", "1.00"]
+    works(t)
+
+
+@pytest.mark.parametrize("line,name", [
+    ("def render(x):", "render"), ("export async function render(x) {", "render"), ("exports.render = (x) => {", "render"),
+    ("module.exports.render = render;", "render"), ("export default class Render {", "Render"), ("x = render()", None)])
+def test_definitions_are_recognised_in_other_languages(line, name):
+    import re
+    from nightkeep.verify import DEFINES
+    m = re.match(DEFINES, line)
+    assert (m and m.group(1)) == name
 
 
 def test_watch_undoes_a_version_that_dies_later(toy):

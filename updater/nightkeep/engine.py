@@ -44,6 +44,7 @@ class Engine:
         self.told: set[tuple[str, str]] = set()
         self.pure: Tree | None = None
         self.alone: dict[str, Problem | None] = {}      # upstream commit -> what is wrong with it by itself
+        self.fair: bool | None = None                   # does plain upstream do the job at today's base?
         self.control_lock, self.measured = threading.Lock(), False
 
     # -- set-up ------------------------------------------------------------
@@ -141,12 +142,14 @@ class Engine:
         self.repo.worktree(path, target)
         touched: dict[str, str] = {}
         for name, commit in self.repo.stack(cur["base"], cur["commit"]):
+            before = self.repo.sha("HEAD", path)
             files = self.repo.pick(path, commit)
             solved = self.state.get("solutions", {}).get(name)
-            if files and solved:            # answered before, on another build of this or a held night
-                self.repo.abort_pick(path)
+            if solved and (files or self.repo.remembered):
+                # answered before, on another build of this or a held night. rerere knows only the conflicts themselves
+                self.repo.git("reset", "-q", "--hard", before, cwd=path)
                 if self.repo.pick(path, solved):
-                    self.repo.abort_pick(path)
+                    self.repo.git("reset", "-q", "--hard", before, cwd=path)
                     files = self.repo.pick(path, commit)
                 else:
                     files, self.repo.remembered = None, True
@@ -157,7 +160,7 @@ class Engine:
                     raise GiveUp(f"{name} conflicts")
                 if self.cfg.data and self.cfg.rehearse_start:       # no work on a version that cannot run anyway
                     alone = self.upstream_fails(target)
-                    if alone:
+                    if alone and self.pure_is_fair():
                         raise GiveUp(f"upstream itself fails: {alone.text.splitlines()[0]}",
                                      [Problem("upstream", f"upstream itself fails: {alone.text}", key=alone.kind)])
                 self.resolve(path, target, name, commit, files)
@@ -182,6 +185,9 @@ class Engine:
                 self.log("problem", kind=p.kind, patch=p.patch or "-", key=p.key, detail=p.text[-1500:])
             if any(p.kind == "upstream" for p in problems):
                 raise GiveUp(next(p.text.splitlines()[0] for p in problems if p.kind == "upstream"), problems)
+            if use_resolver and attempt == self.cfg.resolver_tries:
+                for p in problems:                      # do not start from a dead end tomorrow
+                    self.state.get("solutions", {}).pop(p.patch, None)
             if not use_resolver or attempt == self.cfg.resolver_tries or not self.cfg.resolver:
                 raise GiveUp(f"{problems[0].patch}: {problems[0].kind} check fails ({problems[0].key})", problems)
             same = {(p.kind, p.key) for p in problems}
@@ -223,9 +229,12 @@ class Engine:
     def ask_model(self, path: Path, name: str, task: str, what: str) -> None:
         if not self.cfg.resolver:
             raise GiveUp(f"{name}: {what}, and no resolver is configured")
+        left = self.cfg.night_usd - self.spend
+        if left < min(0.25, self.cfg.night_usd):
+            raise GiveUp(f"{name}: {what}, and tonight's budget is used up")
         self.give_tools(path)
         head = self.repo.sha("HEAD", path)
-        r, cost, summary = resolver.call(self.cfg, path, task, self.budget())
+        r, cost, summary = resolver.call(self.cfg, path, task, self.budget(), left)
         self.spend += cost
         self.log("resolver", patch=name, why=what, ok=r.ok, seconds=round(r.seconds), usd=round(cost, 3), summary=summary)
         if self.repo.sha("HEAD", path) != head:
@@ -299,6 +308,12 @@ class Engine:
         # 1. the real service on a copy of the real data. If upstream alone fails too, no patch is to blame
         if any(p.kind == "upstream" for p in trial):
             return trial
+        for p in trial:
+            if p.key == "stack":    # plain upstream is no yardstick here, so go by the patches' own tests
+                if not failed and not broken:
+                    p.kind, p.text = "upstream", "the new version fails the rehearsal, while the patches' tests pass\n" + p.text
+                    return trial
+                p.patch = next((n for n in names for k in broken if f"duty/{n}/" in k), names[-1])
         found: list[Problem] = []
         # 2. names, imports and arguments that do not exist, although nothing conflicted
         if ours:
@@ -347,8 +362,8 @@ class Engine:
             return []
         found, open_ = [], {}
         for k, text in failed.items():
-            name = k.split("::")[-1].split("[")[0].split(" ")[0]
-            who = next((n for n, tests in own.items() if name in tests), "")
+            name = k.split("::")[-1]        # a sentence in JavaScript; in pytest it may carry parameters
+            who = next((n for n, tests in own.items() if {name, name.split("[")[0].split(" ")[0]} & tests), "")
             if who:
                 found.append(Problem("test", text, who, k))
             else:
@@ -445,9 +460,12 @@ class Engine:
             return []
         bad = self.rehearse_once(tree, "after")
         if bad:
-            alone = self.upstream_fails(target)
-            if alone:
+            self.log("rehearsal_failed", why=bad.kind, detail=bad.text[-1500:])
+            alone = self.upstream_fails(target) if self.fair is not False else None
+            if alone and self.pure_is_fair():
                 return [Problem("upstream", f"upstream itself fails: {alone.text}", key=alone.kind)]
+            if self.fair is False:
+                return [Problem(bad.kind, bad.text, key="stack")]
             import re
             seen = [owner(f) for f in re.findall(r"[\w./-]+\.\w+", bad.text)]
             bad.patch = next((s for s in reversed(seen) if s), names[-1])
@@ -459,6 +477,14 @@ class Engine:
         tree.cache["reversible"] = back is None
         self.log("way_back", keeps_new_data=back is None)
         return []
+
+    def pure_is_fair(self) -> bool:
+        """The data or the probe may need the owner's patches. Then plain upstream fails in every version and says
+        nothing about tonight's: ask whether it works at the base that runs well today."""
+        if self.fair is None:
+            self.fair = self.upstream_fails(self.state["current"]["base"]) is None
+            self.log("pure_control", works_at_todays_base=self.fair)
+        return self.fair
 
     def upstream_fails(self, commit: str) -> Problem | None:
         """Does untouched upstream at `commit` fail the rehearsal? Asked once per commit and night."""
@@ -560,7 +586,7 @@ class Engine:
             raise GiveUp(f"undone after the switch: {why}")
         self.state["previous"] = {k: v for k, v in cur.items() if k != "normal"}
         self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night,
-                                 "normal": cur.get("normal", {})}
+                                 "normal": cur.get("normal", {}), "keeps_new_data": bool(tree.cache.get("reversible"))}
         del self.state["switching"]
         self.state.pop("solutions", None)       # they are in the running stack now
         self.save()
@@ -610,7 +636,9 @@ class Engine:
         cur = self.state["current"]
         snap = self.cfg.state / "snapshots" / cur["night"]
         self.state["current"] = prev
-        self.state["switching"] = {"to": cur["release"], "snapshot": str(snap), "stage": "new" if snap.exists() else "",
+        # data the old version can read stays: a restore would undo what the owner changed since the switch
+        restore = snap.exists() and not cur.get("keeps_new_data")
+        self.state["switching"] = {"to": cur["release"], "snapshot": str(snap), "stage": "new" if restore else "",
                                    "keeps_new_data": False}
         self.undo()
         return self.healthy(self.cfg.start_timeout)
