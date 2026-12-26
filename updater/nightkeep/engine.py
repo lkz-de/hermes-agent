@@ -1,0 +1,622 @@
+"""One night, from fetching upstream to a healthy running version."""
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import data, resolver
+from .config import Config
+from .repo import TRAILER, Repo
+from .util import Journal, Stop, lock, read_json, run, write_json
+from .verify import Checks, Problem, Tree
+
+
+class GiveUp(Exception):
+    """This upstream version cannot be made to work tonight."""
+
+    def __init__(self, reason: str, problems: list[Problem] = ()):
+        super().__init__(reason)
+        self.problems = list(problems)
+
+
+def crash_point(name: str) -> None:
+    """Tests kill the updater here with NK_TEST_CRASH=<name>."""
+    if os.environ.get("NK_TEST_CRASH") == name:
+        os.kill(os.getpid(), 9)
+
+
+class Engine:
+    def __init__(self, cfg: Config, night: str | None = None):
+        self.cfg = cfg
+        self.night = night or time.strftime("%Y-%m-%d")
+        self.log = Journal(cfg.state / "nights" / f"{self.night}.jsonl")
+        self.repo = Repo(cfg.state / "repo.git")
+        self.checks = Checks(cfg, self.repo, self.log)
+        self.state = read_json(cfg.state / "state.json", {})
+        self.deadline = time.time() + cfg.night_seconds
+        self.spend = 0.0
+        self.patches: dict[str, str] = {}
+        self.notes: list[str] = []
+        self.told: set[tuple[str, str]] = set()
+        self.pure: Tree | None = None
+        self.pure_lock = threading.RLock()
+
+    # -- set-up ------------------------------------------------------------
+    def save(self) -> None:
+        write_json(self.cfg.state / "state.json", self.state)
+
+    def adopt(self, checkout: Path, base: str | None = None, patches: list[str] | None = None) -> None:
+        """Take over an existing install: every commit above upstream becomes one named patch."""
+        cfg = self.cfg
+        self.repo.create()
+        exclude = self.repo.path / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text(".nk/\n__pycache__/\n*.pyc\n.pytest_cache/\n.venv/\nnode_modules/\n")
+        self.repo.fetch(cfg.upstream_url, cfg.upstream_branch)
+        self.repo.git("fetch", "-q", "--no-tags", str(checkout), "+HEAD:refs/nightkeep/adopted")
+        tip = self.repo.sha("refs/nightkeep/adopted")
+        base = self.repo.sha(base) if base else self.repo.git("merge-base", tip, "refs/nightkeep/upstream")
+        rel = cfg.state / "releases" / f"{self.night}-start"
+        self.repo.worktree(rel, base)
+        names, seen = {}, set()
+        for i, (name, commit) in enumerate(self.repo.stack(base, tip)):
+            if patches and i < len(patches):
+                name = patches[i]
+            while name in seen:
+                name += "-2"
+            seen.add(name)
+            if self.repo.pick(rel, commit) is not None:
+                raise Stop(f"patch {name} does not apply to its own base")
+            self.repo.label(rel, name)
+            names[name] = self.repo.sha("HEAD", rel)
+            self.repo.git("update-ref", f"refs/nightkeep/original/{name}", names[name])
+        if not names:
+            raise Stop("no own commits found above upstream")
+        tree = Tree(rel, self.repo.sha("HEAD", rel))
+        if not self.checks.prepare(tree).ok:
+            raise Stop("dependencies do not install: " + tree.setup.tail())
+        if cfg.duty_dir and cfg.duty_dir.is_dir():
+            shutil.copytree(cfg.duty_dir, rel / ".nk" / "duty")
+        self.repo.git("update-ref", "refs/nightkeep/release/current", tree.commit)
+        self.state = {"current": {"release": str(rel), "commit": tree.commit, "base": base, "night": self.night},
+                      "original": names, "held": 0}
+        self.save()
+        point(cfg.app, rel)
+        self.log("adopted", base=base[:12], patches=len(names))
+
+    # -- the night -----------------------------------------------------------
+    def run_night(self) -> dict:
+        with lock(self.cfg.state / "lock"):
+            t0 = time.time()
+            self.recover()
+            outcome, reason, asked = "held", "", []
+            try:
+                outcome, reason = self.advance()
+            except (GiveUp, Stop) as e:
+                reason = str(e)
+            except Exception as e:  # a bug of ours must never take the service down
+                reason = f"internal error: {type(e).__name__}: {e}"
+                self.log("internal_error", error=reason)
+            outcome, reason = self.make_sure_it_runs(outcome, reason)
+            self.state["held"] = 0 if outcome in ("advanced", "current") else self.state.get("held", 0) + 1
+            if self.state["held"] >= self.cfg.ask_after_nights:
+                asked.append(f"{self.state['held']} nights without an update: {reason}")
+                outcome = "asked"
+            cur = self.state["current"]
+            report = {"night": self.night, "outcome": outcome, "reason": reason, "base": cur["base"],
+                      "commit": cur["commit"], "patches": {n: self.patches.get(n, "kept") for n in self.state["original"]},
+                      "asked": asked, "notes": self.notes, "spend_usd": round(self.spend, 4),
+                      "seconds": round(time.time() - t0, 1), "events": self.log.events}
+            self.save()
+            write_json(self.cfg.state / "nights" / f"{self.night}.json", report)
+            self.log("done", outcome=outcome, reason=reason)
+            self.tidy()
+            return report
+
+    def advance(self) -> tuple[str, str]:
+        cur = self.state["current"]
+        tip = self.repo.fetch(self.cfg.upstream_url, self.cfg.upstream_branch)
+        steps = self.repo.first_parents(cur["base"], tip)
+        self.log("fetched", tip=tip[:12], new_commits=len(steps))
+        if not steps:
+            return "current", "upstream has nothing new"
+        try:
+            tree = self.build(tip)
+        except GiveUp as e:
+            self.log("tip_rejected", reason=str(e))
+            tree, tip = self.fall_back(steps, e)
+        self.switch(tree, tip)
+        return "advanced", "" if tip == steps[-1] else f"stopped {len(steps) - steps.index(tip) - 1} commits below the tip: {self.notes[-1]}"
+
+    # -- building a release ----------------------------------------------------
+    def build(self, target: str, use_resolver: bool = True, tag: str = "") -> Tree:
+        """Stack the patches on `target` and prove the result. Raises GiveUp."""
+        cur = self.state["current"]
+        path = self.cfg.state / "releases" / f"{self.night}-{target[:10]}{tag}"
+        self.repo.worktree(path, target)
+        touched: dict[str, str] = {}
+        for name, commit in self.repo.stack(cur["base"], cur["commit"]):
+            files = self.repo.pick(path, commit)
+            if files == []:
+                touched[name] = "absorbed"
+            elif files:
+                if not use_resolver:
+                    raise GiveUp(f"{name} conflicts")
+                self.resolve(path, target, name, commit, files)
+                touched[name] = "repaired"
+            self.repo.label(path, name)
+        old = Path(cur["release"]) / ".nk" / "duty"
+        if old.is_dir():
+            shutil.copytree(old, path / ".nk" / "duty", dirs_exist_ok=True)
+        tree = Tree(path, self.repo.sha("HEAD", path))
+        self.log("stacked", target=target[:12], touched=touched or "nothing")
+        last = None
+        for attempt in range(self.cfg.resolver_tries + 1):
+            problems = self.verify(tree, target, set(touched))
+            if not problems:
+                self.patches = touched
+                return tree
+            for p in problems:
+                self.log("problem", kind=p.kind, patch=p.patch or "-", key=p.key, detail=p.text[-1500:])
+            if any(p.kind == "upstream" for p in problems):
+                raise GiveUp(next(p.text.splitlines()[0] for p in problems if p.kind == "upstream"), problems)
+            if not use_resolver or attempt == self.cfg.resolver_tries or not self.cfg.resolver:
+                raise GiveUp(f"{problems[0].patch}: {problems[0].kind} check fails ({problems[0].key})", problems)
+            same = {(p.kind, p.key) for p in problems}
+            if last == same and attempt > 1:
+                raise GiveUp(f"{problems[0].patch}: repair makes no progress ({problems[0].key})", problems)
+            last = same
+            for name in dict.fromkeys(p.patch for p in problems):
+                self.repair(tree, target, name, [p for p in problems if p.patch == name])
+                touched[name] = "repaired"
+            tree = Tree(path, self.repo.sha("HEAD", path))
+        raise GiveUp("not reached")
+
+    def budget(self) -> float:
+        left = self.deadline - time.time()
+        if left < 240:
+            raise GiveUp("the night is over")
+        return min(self.cfg.resolver_timeout, left - 180)
+
+    def test_hint(self) -> str:
+        return ("- You can run tests: ./.nk/test <test files>   (duty tests are in .nk/duty/<patch>/; they say what the "
+                "owner needs from the patch. Change one only if upstream changed an interface it uses.)\n")
+
+    def give_tools(self, path: Path) -> None:
+        """A test command inside the checkout, so that the resolver needs no other shell access."""
+        nk = path / ".nk"
+        nk.mkdir(exist_ok=True)
+        q = "'" + "'\\''".join(self.cfg.test.split("'")) + "'"
+        d = "'" + "'\\''".join((self.cfg.duty_test or self.cfg.test).split("'")) + "'"
+        (nk / "test").write_text(
+            f"#!/bin/bash\ncd \"$(dirname \"$0\")/..\"; export NK_RELEASE=\"$PWD\" NK_TMP=\"$(mktemp -d)\" NK_ROOT={str(self.cfg.root)!r}\n"
+            f"case \"$*\" in *.nk/duty*) NK_TESTS=\"$*\" bash -c {d};; *) NK_TESTS=\"$*\" bash -c {q};; esac 2>&1 | tail -n 120\n")
+        (nk / "test").chmod(0o755)
+
+    def ask_model(self, path: Path, name: str, task: str, what: str) -> None:
+        if not self.cfg.resolver:
+            raise GiveUp(f"{name}: {what}, and no resolver is configured")
+        self.give_tools(path)
+        head = self.repo.sha("HEAD", path)
+        r, cost, summary = resolver.call(self.cfg, path, task, self.budget())
+        self.spend += cost
+        self.log("resolver", patch=name, why=what, ok=r.ok, seconds=round(r.seconds), usd=round(cost, 3), summary=summary)
+        if self.repo.sha("HEAD", path) != head:
+            self.repo.git("reset", "-q", "--soft", head, cwd=path)
+        if not r.ok:
+            raise GiveUp(f"{name}: the resolver failed ({'time' if r.timed_out else r.tail(200)})")
+        self.notes.append(f"{name}: {summary}")
+
+    def resolve(self, path: Path, target: str, name: str, commit: str, files: list[str]) -> None:
+        self.log("conflict", patch=name, files=files)
+        self.checks.prepare(Tree(path, target))
+        task = resolver.conflict_task(self.repo, name, self.state["original"].get(name, commit), commit, files,
+                                      self.state["current"]["base"], target, self.test_hint())
+        known = self.repo.untracked(path)
+        for _ in range(2):
+            self.ask_model(path, name, task, "conflict")
+            left = resolver.markers(path, files)
+            if not left:
+                self.repo.finish_pick(path, known)
+                return
+            task += "\nYour last try left conflict markers in: " + ", ".join(left) + "\n"
+        raise GiveUp(f"{name}: conflict markers left in {left}")
+
+    def repair(self, tree: Tree, target: str, name: str, problems: list[Problem]) -> None:
+        carried = next((c for n, c in reversed(self.repo.stack(target, tree.commit)) if n == name), "")
+        evidence = "\n\n".join(f"[{p.kind}] {p.key}\n{p.text}" for p in problems)
+        task = resolver.repair_task(self.repo, name, self.state["original"].get(name, carried), carried, evidence,
+                                    self.state["current"]["base"], target, self.test_hint())
+        known = self.repo.untracked(tree.path)
+        self.ask_model(tree.path, name, task, problems[0].kind)
+        self.repo.fold(tree.path, target, name, known)
+
+    # -- proof -------------------------------------------------------------
+    def pure_tree(self, target: str) -> Tree:
+        """Untouched upstream at `target`, for comparison."""
+        if not self.pure or self.pure.commit != target:
+            path = self.cfg.state / "pure"
+            self.repo.worktree(path, target)
+            self.pure = Tree(path, target)
+            self.checks.prepare(self.pure)
+        return self.pure
+
+    def verify(self, tree: Tree, target: str, touched: set[str]) -> list[Problem]:
+        c, repo = self.checks, self.repo
+        stack = repo.stack(target, tree.commit)
+        names = list(dict.fromkeys(n for n, _ in stack))
+        if not c.prepare(tree).ok:
+            if not c.prepare(self.pure_tree(target)).ok:
+                return [Problem("upstream", "upstream's dependencies do not install\n" + tree.setup.tail())]
+            return [Problem("setup", tree.setup.tail(), names[-1], "install")]
+        files = {n: sorted({f for m, k in stack if m == n for f in repo.patch_files(k)}) for n in names}
+
+        def owner(path: str) -> str:
+            return next((n for n in reversed(names) if any(path.endswith(f) or f.endswith(path) for f in files[n])), "")
+
+        own: dict[str, set[str]] = {n: c.added_tests(self.state["original"][n]) if n in self.state["original"] else set()
+                                    for n in names}
+        suite = sorted({f for n in names for f in files[n] if c.is_test(f)} | set(self.cfg.critical_tests))
+        duty = tree.path / ".nk" / "duty"
+        duties = [f".nk/duty/{n}" for n in names if (duty / n).is_dir()] if self.cfg.duty_test else []
+        with ThreadPoolExecutor(4) as pool:
+            trial = pool.submit(self.rehearse, tree, target, names, owner)
+            lint, tests = pool.submit(c.lint, tree), pool.submit(c.tests, tree, suite)
+            broken = pool.submit(c.tests, tree, duties, True)
+            trial, ours, failed, broken = trial.result(), lint.result(), tests.result(), broken.result()
+        self.log("checked", test_files=len(suite), failed=len(failed), duty_failed=len(broken), rehearsal="bad" if trial else "ok")
+        # 1. the real service on a copy of the real data. If upstream alone fails too, no patch is to blame
+        if any(p.kind == "upstream" for p in trial):
+            return trial
+        found: list[Problem] = []
+        # 2. names, imports and arguments that do not exist, although nothing conflicted
+        if ours:
+            theirs = c.lint(self.pure_tree(target))
+            for key in ours.keys() - theirs.keys():
+                who = owner(key.split(":")[0]) or owner_by_word(key, stack, repo)
+                if who:
+                    found.append(Problem("names", ours[key], who, key[:160]))
+        # 3. every test a patch brought is still there and passes
+        for n in names:
+            here = c.test_names("\n".join((tree.path / f).read_text(errors="replace") for f in files[n]
+                                          if c.is_test(f) and (tree.path / f).exists()))
+            if own[n] - here:
+                found.append(Problem("test", "Tests of the patch are gone: " + ", ".join(sorted(own[n] - here)), n,
+                                     "missing tests"))
+        found += self.judge_tests(failed, own, owner, tree, target)
+        # 4. duty tests: what each patch is for, at the level a user would notice
+        for k, text in broken.items():
+            who = next((n for n in names if f"duty/{n}/" in k or k.endswith(f"duty/{n}")), names[-1])
+            found.append(Problem("duty", text, who, k))
+        # 5. patched code that nothing calls any more
+        before = Tree(Path(self.state["current"]["release"]), "")
+        for n in names:
+            for s in {s for m, k in stack if m == n for s in c.symbols(k)}:
+                if (n, s) not in self.told and c.uses(tree, s) == 0 and c.uses(before, s) > 0:
+                    self.told.add((n, s))   # say it once; after that the tests decide
+                    found.append(Problem("unused", f"The patch changes or adds '{s}', but no code outside the tests uses "
+                                         "it any more in this version. Find where upstream does this job now and make "
+                                         "the patch effective there.", n, s))
+        found += trial
+        if found:
+            return found
+        # 6. a test that also passes without the patch proves nothing
+        for n in sorted(touched & set(names)):
+            if self.without_patch_passes(tree, target, n, files[n]):
+                if self.patches_tests_changed(tree, target, n):
+                    return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
+                                    "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
+                self.notes.append(f"{n}: upstream seems to do this itself now")
+        return []
+
+    def judge_tests(self, failed, own, owner, tree, target) -> list[Problem]:
+        if not failed:
+            return []
+        found, open_ = [], {}
+        for k, text in failed.items():
+            name = k.split("::")[-1].split("[")[0].split(" ")[0]
+            who = next((n for n, tests in own.items() if name in tests), "")
+            if who:
+                found.append(Problem("test", text, who, k))
+            else:
+                open_[k] = text
+        if open_:
+            also = self.checks.tests(self.pure_tree(target), sorted({k.split("::")[0] for k in open_}))
+            for k, text in open_.items():
+                if k not in also:
+                    who = owner(k.split("::")[0]) or next(reversed(own))
+                    found.append(Problem("test", text, who, k))
+                elif k.split("::")[0] in self.cfg.critical_tests and k not in self.state.get("known_red", []):
+                    before = self.checks.tests(Tree(Path(self.state["current"]["release"]), "", ), [k.split("::")[0]])
+                    if k in before:
+                        self.state.setdefault("known_red", []).append(k)
+                    else:
+                        found.append(Problem("upstream", f"upstream broke {k}\n{text}", key=k))
+        return found
+
+    def patches_tests_changed(self, tree: Tree, target: str, name: str) -> bool:
+        """Did tonight's repair touch the patch's tests?"""
+        def shape(stack):
+            ids = []
+            for n, c in stack:
+                tests = [f for f in self.repo.patch_files(c) if self.checks.is_test(f)]
+                if n == name and tests:
+                    ids += [ln for ln in self.repo.git("diff", "-U0", f"{c}^", c, "--", *tests).splitlines()
+                            if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]
+            return ids
+        cur = self.state["current"]
+        return shape(self.repo.stack(target, tree.commit)) != shape(self.repo.stack(cur["base"], cur["commit"]))
+
+    def without_patch_passes(self, tree: Tree, target: str, name: str, files: list[str]) -> bool:
+        tests = [f for f in files if self.checks.is_test(f)]
+        duty = tree.path / ".nk" / "duty" / name
+        if not tests and not duty.is_dir():
+            return False
+        pure = self.pure_tree(target)
+        try:
+            for f in tests:
+                if (tree.path / f).exists():
+                    (pure.path / f).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(tree.path / f, pure.path / f)
+            if tests and self.checks.tests(pure, tests):
+                return False
+            if duty.is_dir():
+                shutil.copytree(tree.path / ".nk" / "duty", pure.path / ".nk" / "duty", dirs_exist_ok=True)
+                if self.checks.tests(pure, [f".nk/duty/{name}"], duty=True):
+                    return False
+            return True
+        finally:
+            self.repo.git("checkout", "-q", "--force", target, cwd=pure.path)
+            self.repo.git("clean", "-qfd", cwd=pure.path)
+
+    # -- rehearsal ------------------------------------------------------------
+    def normal_changes(self) -> dict[str, int]:
+        """What the version running today changes by itself on a copy. Kept until it is replaced."""
+        cur = self.state["current"]
+        if "normal" not in cur:
+            before, after = self.checks.copy_data("before"), self.checks.copy_data("control")
+            bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"))
+            if bad:
+                raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
+            cur["normal"] = data.compare(before, after, self.cfg.copy_exclude, self.cfg.ignore_tables)
+        return cur["normal"]
+
+    def rehearse_once(self, tree: Tree, slot: str) -> Problem | None:
+        cfg = self.cfg
+        normal = self.normal_changes()
+        before, after = self.checks.copy_data("before"), self.checks.copy_data(slot)
+        bad = self.checks.service(tree, after, self.checks.port(slot))
+        if bad:
+            return bad
+        lost = data.harm(data.compare(before, after, cfg.copy_exclude, cfg.ignore_tables), normal)
+        if lost:
+            text = "\n".join(f"  {k}: {n}" for k, n in list(lost.items())[:40])
+            return Problem("data", "Data that existed before is lost or changed after the update:\n" + text,
+                           key=next(iter(lost)))
+        return None
+
+    def rehearse(self, tree: Tree, target: str, names: list[str], owner) -> list[Problem]:
+        cfg = self.cfg
+        if not (cfg.data and cfg.rehearse_start):
+            return []
+        bad = self.rehearse_once(tree, "after")
+        if bad:
+            alone = self.upstream_fails(target)
+            if alone:
+                return [Problem("upstream", f"upstream itself fails: {alone.text}", key=alone.kind)]
+            import re
+            seen = [owner(f) for f in re.findall(r"[\w./-]+\.\w+", bad.text)]
+            bad.patch = next((s for s in reversed(seen) if s), names[-1])
+            return [bad]
+        # can the version we would go back to live with the new data?
+        cur = self.state["current"]
+        back = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), cfg.state / "rehearsal" / "after",
+                                   self.checks.port("after"))
+        tree.cache["reversible"] = back is None
+        self.log("way_back", keeps_new_data=back is None)
+        return []
+
+    def upstream_fails(self, commit: str) -> Problem | None:
+        """Does untouched upstream at `commit` fail the rehearsal?"""
+        path = self.cfg.state / "pure"
+        self.repo.worktree(path, commit)
+        self.pure = tree = Tree(path, commit)
+        if not self.checks.prepare(tree).ok:
+            return Problem("setup", tree.setup.tail())
+        return self.rehearse_once(tree, "pure")
+
+    # -- the newest version that works -------------------------------------------
+    def fall_back(self, steps: list[str], why: GiveUp) -> tuple[Tree, str]:
+        """Bisect to the last good upstream commit and build there."""
+        upstream = next((p for p in why.problems if p.kind == "upstream"), None)
+        patchy = [p for p in why.problems if p.patch]
+
+        def bad(commit: str) -> bool:
+            if upstream and upstream.key in ("setup", "start", "data"):
+                return self.upstream_fails(commit) is not None
+            if upstream and "::" in upstream.key:
+                return bool(self.checks.tests(self.pure_tree(commit), [upstream.key.split("::")[0]]))
+            try:
+                self.build(commit, use_resolver=False, tag="-try")
+                return False
+            except GiveUp:
+                return True
+
+        lo, hi = -1, len(steps) - 1           # steps[lo] works (-1 = tonight's base), steps[hi] does not
+        limit = self.deadline - 600
+        while hi - lo > 1 and time.time() < limit:
+            mid = (lo + hi) // 2
+            wrong = bad(steps[mid])
+            self.log("bisect", commit=steps[mid][:12], bad=wrong, left=hi - lo)
+            lo, hi = (lo, mid) if wrong else (mid, hi)
+        subject = self.repo.git("log", "-1", "--format=%h %s", steps[hi])
+        self.log("culprit", commit=subject, exact=hi - lo == 1)
+        self.notes.append(f"held back at '{subject}': {why}")
+        if lo < 0:
+            raise GiveUp(f"nothing newer works; first bad commit: {subject}; {why}")
+        if patchy and not upstream:
+            self.state["culprit"] = subject
+        return self.build(steps[lo], use_resolver=True), steps[lo]
+
+    # -- switching over and going back ------------------------------------------
+    def service_cmd(self, which: str) -> None:
+        r = run(getattr(self.cfg, which), cwd=self.cfg.root, env=self.cfg.env(), timeout=120) if which == "stop" or \
+            which == "start" else None
+        if r is not None and not r.ok:
+            self.log(which + "_failed", output=r.tail(300))
+
+    def healthy(self, seconds: float) -> bool:
+        end = time.time() + seconds
+        while time.time() < end:
+            if run(self.cfg.probe, cwd=self.cfg.root, env=self.cfg.env(),
+                   timeout=max(5, min(45, end - time.time()))).ok:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def switch(self, tree: Tree, base: str) -> None:
+        cfg, cur = self.cfg, self.state["current"]
+        self.repo.git("update-ref", f"refs/nightkeep/release/{self.night}", tree.commit)
+        snap = cfg.state / "snapshots" / self.night
+        self.state["switching"] = {"to": str(tree.path), "snapshot": str(snap), "stage": "stopping",
+                                   "keeps_new_data": bool(tree.cache.get("reversible"))}
+        self.save()
+        t0 = time.time()
+        self.service_cmd("stop")
+        crash_point("after_stop")
+        if cfg.data:
+            data.copy(cfg.data, snap, cfg.copy_exclude)
+        crash_point("after_snapshot")
+        self.state["switching"]["stage"] = "new"
+        self.save()
+        point(cfg.app, tree.path)
+        crash_point("after_point")
+        self.service_cmd("start")
+        crash_point("after_start")
+        ok = self.healthy(cfg.start_timeout)
+        crash_point("after_healthy")
+        down = time.time() - t0
+        why = f"no healthy answer within {cfg.start_timeout} s"
+        if ok and cfg.soak_seconds:
+            time.sleep(cfg.soak_seconds)
+            ok, why = self.healthy(20), "stopped answering during the first minutes"
+        if ok and cfg.data:
+            lost = data.harm(data.compare(snap, cfg.data, cfg.copy_exclude, cfg.ignore_tables), cur.get("normal", {}))
+            lost = {k: n for k, n in lost.items() if k.endswith((": lost", ": table gone", ": column gone", ": gone",
+                                                               ": file gone", ": emptied"))}
+            ok, why = not lost, f"live data lost: {lost}"
+        if not ok:
+            self.log("unhealthy", why=why)
+            self.undo()
+            raise GiveUp(f"undone after the switch: {why}")
+        self.state["previous"] = {k: v for k, v in cur.items() if k != "normal"}
+        self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night}
+        del self.state["switching"]
+        self.save()
+        self.repo.git("update-ref", "refs/nightkeep/release/current", tree.commit)
+        self.log("switched", base=base[:12], seconds_down=round(down, 1))
+
+    def undo(self) -> None:
+        cfg, sw, cur = self.cfg, self.state["switching"], self.state["current"]
+        self.service_cmd("stop")
+        if cfg.data and sw["stage"] == "new":
+            snap = Path(sw["snapshot"])
+            lost = data.harm(data.compare(snap, cfg.data, cfg.copy_exclude, cfg.ignore_tables), cur.get("normal", {}))
+            if lost or not sw["keeps_new_data"]:
+                self.notes += data.go_back(snap, cfg.data, snap.with_name(snap.name + "-rejected"),
+                                           cfg.copy_exclude, cfg.ignore_tables)
+                self.log("data_restored", because=lost or "the old version cannot read the new data")
+        point(cfg.app, Path(cur["release"]))
+        self.service_cmd("start")
+        del self.state["switching"]
+        self.save()
+        self.log("undone", back_to=cur["base"][:12])
+
+    def recover(self) -> None:
+        """A crash or power cut in the middle of a switch: go back first."""
+        if "switching" in self.state:
+            self.log("recovering", stage=self.state["switching"]["stage"])
+            self.undo()
+
+    def make_sure_it_runs(self, outcome: str, reason: str) -> tuple[str, str]:
+        if "switching" in self.state:
+            self.undo()
+        if not self.cfg.probe or self.healthy(self.cfg.start_timeout):
+            return ("undone" if reason.startswith("undone") else outcome), reason
+        self.log("restarting")
+        self.service_cmd("stop")
+        self.service_cmd("start")
+        if self.healthy(self.cfg.start_timeout):
+            return outcome, reason
+        if self.go_to_previous():
+            return "undone", "the running version stopped working; went back one version"
+        return "asked", "the service does not come up on any known version"
+
+    def go_to_previous(self) -> bool:
+        prev = self.state.get("previous")
+        if not prev or not Path(prev["release"]).exists():
+            return False
+        cur = self.state["current"]
+        snap = self.cfg.state / "snapshots" / cur["night"]
+        self.state["current"] = prev
+        self.state["switching"] = {"to": cur["release"], "snapshot": str(snap), "stage": "new" if snap.exists() else "",
+                                   "keeps_new_data": False}
+        self.undo()
+        return self.healthy(self.cfg.start_timeout)
+
+    def watch(self, seconds: float, every: float = 60, strikes: int = 3) -> str:
+        """After a switch: probe for a while, go back by itself after several misses in a row."""
+        end, missed = time.time() + seconds, 0
+        while time.time() < end:
+            missed = 0 if self.healthy(30) else missed + 1
+            if missed:
+                self.log("missed", in_a_row=missed)
+            if missed >= strikes:
+                with lock(self.cfg.state / "lock"):
+                    outcome, reason = self.make_sure_it_runs("restarted", "restart helped")
+                    self.save()
+                self.log("watch_acted", outcome=outcome, reason=reason)
+                return outcome
+            time.sleep(min(every, max(0, end - time.time())))
+        return "healthy"
+
+    def tidy(self) -> None:
+        keep = {self.state["current"]["release"], self.state.get("previous", {}).get("release")}
+        rels = sorted((p for p in (self.cfg.state / "releases").iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)
+        for p in rels[:-self.cfg.keep_releases] + [p for p in rels if p.name.endswith("-try")]:
+            if str(p) not in keep and p.exists():
+                self.repo.remove(p)
+        snaps = self.cfg.state / "snapshots"
+        if snaps.is_dir():
+            for p in sorted(snaps.iterdir(), key=lambda p: p.stat().st_mtime)[:-self.cfg.keep_releases]:
+                shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(self.cfg.state / "rehearsal", ignore_errors=True)
+
+
+def owner_by_word(finding: str, stack, repo) -> str:
+    """A finding outside the patched files: blame the patch that mentions the same name."""
+    import re
+    words = [w for w in re.findall(r"`(\w{4,})`", finding)]
+    for name, commit in reversed(stack):
+        diff = repo.git("diff", f"{commit}^", commit)
+        if any(re.search(rf"\b{re.escape(w)}\b", diff) for w in words):
+            return name
+    return ""
+
+
+def point(link: Path, to: Path) -> None:
+    """Move the symlink in one step."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    tmp = link.with_name(link.name + ".nk-new")
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(to)
+    if link.is_dir() and not link.is_symlink():
+        link.rename(link.with_name(f"{link.name}.before-nightkeep"))
+    os.replace(tmp, link)
+
+
+__all__ = ["Engine", "GiveUp", "TRAILER"]

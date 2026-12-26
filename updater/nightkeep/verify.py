@@ -1,0 +1,208 @@
+"""Checks that decide whether a release may run. No model has a say here.
+
+A finding is only held against us if untouched upstream does not have it too, except for the
+patches' own tests: those have no excuse.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import data
+from .config import Config
+from .repo import Repo
+from .util import Result, kill_group, run, sweep
+
+
+@dataclass
+class Problem:
+    kind: str            # setup | names | test | duty | unused | start | data | upstream
+    text: str            # evidence, for people and for the resolver
+    patch: str = ""      # whose patch has to change; empty = not ours
+    key: str = ""
+
+
+@dataclass
+class Tree:
+    """One checkout with its dependencies installed."""
+    path: Path
+    commit: str
+    setup: Result | None = None
+    cache: dict = field(default_factory=dict)
+
+
+class Checks:
+    def __init__(self, cfg: Config, repo: Repo, log):
+        self.cfg, self.repo, self.log = cfg, repo, log
+        self.frozen, self.copy_lock = False, threading.Lock()
+
+    def prepare(self, tree: Tree) -> Result:
+        if tree.setup is None:
+            tree.setup = self.command(self.cfg.setup, tree, timeout=900)
+        return tree.setup
+
+    def command(self, cmd: str, tree: Tree, timeout=None, **extra) -> Result:
+        with self.scratch() as tmp:
+            return run(cmd, cwd=tree.path, env=self.cfg.env(NK_RELEASE=tree.path, NK_TMP=tmp, **extra), timeout=timeout)
+
+    @contextmanager
+    def scratch(self):
+        """A private folder for one command; whatever it left running in the background is stopped."""
+        base = self.cfg.state / "tmp"
+        base.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix="nk-", dir=base))
+        try:
+            yield tmp
+        finally:
+            sweep(tmp)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # -- names, imports, arguments ------------------------------------------
+    def lint(self, tree: Tree) -> dict[str, str]:
+        """{finding without its line number: full line}"""
+        if not self.cfg.lint:
+            return {}
+        if "lint" not in tree.cache:
+            out = self.command(self.cfg.lint, tree, timeout=300).out
+            tree.cache["lint"] = {re.sub(r":\d+(:\d+)?", "", ln, count=1): ln for ln in out.splitlines()
+                                  if re.search(r":\d+", ln)}
+        return tree.cache["lint"]
+
+    # -- tests ----------------------------------------------------------------
+    def tests(self, tree: Tree, files: list[str], duty: bool = False) -> dict[str, str]:
+        """{failed test id or file: output}. A failure must happen twice to count."""
+        files = [f for f in files if duty or (tree.path / f).exists()]
+        cmd = self.cfg.duty_test if duty else self.cfg.test
+        if not files or not cmd:
+            return {}
+
+        def once(which):
+            r = self.command(cmd, tree, timeout=self.cfg.test_timeout, NK_TESTS=" ".join(which))
+            bad = re.findall(self.cfg.failed_line, r.out, re.M)
+            if not r.ok and not bad:
+                bad = [f for f in which if f in r.out] if len(which) > 1 else list(which)
+                bad = bad if len(bad) < len(which) else list(which)
+            return dict.fromkeys(bad, r.out)
+
+        first = once(files)
+        if not first:
+            return {}
+        again = sorted({f for f in files for b in first if b.split("::")[0].endswith(f) or f.endswith(b.split("::")[0])})
+        second = once(again or files)
+        return {k: excerpt(v, k) for k, v in second.items()}
+
+    def is_test(self, path: str) -> bool:
+        return bool(re.search(self.cfg.test_file, path))
+
+    def test_names(self, text: str) -> set[str]:
+        return {a or b for a, b in re.findall(self.cfg.test_name, text)}
+
+    def added_tests(self, commit: str) -> set[str]:
+        files = [f for f in self.repo.patch_files(commit) if self.is_test(f)]
+        if not files:
+            return set()
+        diff = self.repo.git("diff", "-U0", f"{commit}^", commit, "--", *files)
+        plus = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("+") and not x.startswith("+++"))
+        minus = "\n".join(x[1:] for x in diff.splitlines() if x.startswith("-") and not x.startswith("---"))
+        return self.test_names(plus) - self.test_names(minus)
+
+    # -- is the patched code still in use? ------------------------------------
+    def symbols(self, commit: str) -> set[str]:
+        files = [f for f in self.repo.patch_files(commit) if not self.is_test(f)]
+        if not files:
+            return set()
+        diff = self.repo.git("diff", f"{commit}^", commit, "--", *files)
+        names = set()
+        for ln in diff.splitlines():
+            m = re.match(r"^(?:@@.*@@\s*|\+\s*)(?:async\s+)?(?:def|class|func|fn|function)\s+([A-Za-z_]\w{3,})", ln)
+            if m:
+                names.add(m.group(1))
+        return names
+
+    def uses(self, tree: Tree, name: str) -> int:
+        """Mentions outside tests, docs and the definition itself."""
+        out = self.repo.git("grep", "-wIn", name, "HEAD", "--", "*.py", "*.js", "*.ts", "*.tsx", "*.go", "*.rs",
+                            "*.rb", "*.java", "*.toml", "*.yaml", cwd=tree.path, check=False)
+        n = 0
+        for ln in out.splitlines():
+            parts = ln.split(":", 3)
+            if len(parts) == 4 and not self.is_test(parts[1]) and not re.search(
+                    rf"\b(def|class|func|fn|function)\s+{re.escape(name)}\b", parts[3]):
+                n += 1
+        return n
+
+    # -- the real service on a copy of the data --------------------------------
+    def service(self, tree: Tree, folder: Path, port: int) -> Problem | None:
+        """Start the release on `folder`, ask it to do its job, stop it."""
+        cfg = self.cfg
+        env = cfg.env(NK_RELEASE=tree.path, NK_DATA=folder, NK_PORT=port)
+        logfile = folder.with_name(folder.name + ".log")
+        with open(logfile, "wb") as out:
+            p = subprocess.Popen(cfg.rehearse_start, shell=True, executable="/bin/bash", cwd=tree.path, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        end, r, t0 = time.time() + cfg.start_timeout, None, time.time()
+        try:
+            while time.time() < end:
+                if p.poll() is not None:
+                    text = logfile.read_text(errors="replace")[-6000:]
+                    return Problem("start", f"The service exited with code {p.returncode} at start:\n{text}")
+                r = run(cfg.rehearse_probe, cwd=tree.path, env=env, timeout=max(5, end - time.time()))
+                if r.ok:
+                    self.log("rehearsed", version=tree.commit[:12], seconds=round(time.time() - t0, 1))
+                    return None
+                time.sleep(1)
+            text = logfile.read_text(errors="replace")[-5000:]
+            return Problem("start", f"The service runs but does not do its job after {cfg.start_timeout} s.\n"
+                                    f"Probe said:\n{r.tail(1500) if r else ''}\nService log:\n{text}")
+        finally:
+            try:
+                p.terminate()
+                p.wait(20)
+            except subprocess.TimeoutExpired:
+                pass
+            kill_group(p.pid)
+            p.wait()
+            sweep(folder)
+
+    def copy_data(self, name: str) -> Path:
+        """A fresh copy for one rehearsal. All rehearsals of a night start from the same frozen, made-safe copy."""
+        base = self.cfg.state / "rehearsal"
+        with self.copy_lock:
+            before = base / "before"
+            if not self.frozen:
+                data.copy(self.cfg.data, before, self.cfg.copy_exclude)
+                if self.cfg.sanitize:
+                    r = run(self.cfg.sanitize, env=self.cfg.env(NK_DATA=before, NK_PORT=self.cfg.port), timeout=120)
+                    if not r.ok:
+                        raise RuntimeError(f"could not make the data copy safe: {r.tail(500)}")
+                self.frozen = True
+        if name == "before":
+            return before
+        folder = base / name
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(before, folder, symlinks=True)
+        if self.cfg.sanitize:       # the port differs when several rehearsals overlap
+            run(self.cfg.sanitize, env=self.cfg.env(NK_DATA=folder, NK_PORT=self.port(name)), timeout=120)
+        return folder
+
+    def port(self, name: str) -> int:
+        """Each rehearsal slot has its own block of ports."""
+        slots = ("before", "after", "control", "pure")
+        return self.cfg.port + 10 * (slots.index(name) if name in slots else len(slots))
+
+
+def excerpt(text: str, key: str, limit: int = 5000) -> str:
+    """The part of a test log that talks about `key`."""
+    name = key.split("::")[-1].split("[")[0]
+    at = [m.start() for m in re.finditer(re.escape(name), text)]
+    if not at or len(text) <= limit:
+        return text[-limit:]
+    start = max(0, at[0] - 300)
+    return text[start:start + limit]

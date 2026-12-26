@@ -1,0 +1,196 @@
+"""Whole nights on a toy project: real git, real processes, a real SQLite file."""
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from toy import Toy  # noqa: E402
+
+
+@pytest.fixture
+def toy(tmp_path):
+    made = []
+
+    def make(resolver=""):
+        made.append(Toy(tmp_path, resolver))
+        return made[-1]
+    yield make
+    for t in made:
+        t.close()
+
+
+def works(t):
+    """The owner's patches are live and the old rows are there."""
+    assert t.ask() == "GOOD DAY ANN"
+    assert [r for r in t.rows() if r.startswith("old")] == [f"old {i}" for i in range(50)]
+    assert "switching" not in json.loads((t.root / "state" / "state.json").read_text())
+
+
+def test_quiet_and_good_nights(toy):
+    t = toy()
+    assert t.night("n1")["outcome"] == "current"
+    tip = t.commit("docs", {"README": "x"})
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("advanced", tip)
+    assert set(r["patches"].values()) == {"kept"}
+    works(t)
+
+
+@pytest.mark.parametrize("name,old,new", [
+    ("import error", "import json,", "import nosuchmodule, json,"),
+    ("hang at start", "# MIGRATE", "import time; time.sleep(600)\n# MIGRATE"),
+    ("silent reply", 'out = greeting(self.path.strip("/")).encode()', 'out = b""'),
+    ("lossy migration", "# MIGRATE", 'db.execute("delete from notes where id < 20"); db.commit()\n# MIGRATE'),
+    ("altering migration", "# MIGRATE", 'db.execute("update notes set body=\'x\' where id=7"); db.commit()\n# MIGRATE'),
+])
+def test_bad_upstream_is_avoided_but_good_commits_below_it_are_taken(toy, name, old, new):
+    t = toy()
+    t.commit("good 1", {"a": "1"})
+    good = t.commit("good 2", {"a": "2"})
+    t.edit(name, "app.py", old, new)
+    t.commit("later", {"a": "3"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    assert name in " ".join(r["notes"])
+    works(t)
+    t.commit("repaired upstream", {"app.py": (t.up / "app.py").read_text().replace(new, old)})
+    r = t.night("n2")
+    # data was never touched by the bad version, so the fixed tip is fine
+    assert r["outcome"] == "advanced", r
+    works(t)
+
+
+def test_fault_that_only_shows_on_live_data_is_undone_and_new_rows_survive(toy):
+    """Passes the rehearsal, breaks on the live folder: drops old rows after writing new ones."""
+    t = toy()
+    t.edit("breaks live", "app.py", "# MIGRATE", 'if data.endswith("/data"):\n    db.execute("insert into notes (body) values '
+           '(\'written by new\')"); db.execute("delete from notes where id < 20"); db.commit()\n# MIGRATE')
+    r = t.night("n1")
+    assert r["outcome"] == "undone", r
+    works(t)
+    assert "written by new" in t.rows()
+
+
+def test_harmless_schema_addition_and_slow_start_are_not_undone(toy):
+    t = toy()
+    tip = t.edit("add column", "app.py", "# MIGRATE", 'import time; time.sleep(2)\ntry: db.execute("alter table notes add '
+                 'column tag text default \'x\'")\nexcept sqlite3.OperationalError: pass\n# MIGRATE')
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
+
+
+RENAME = {"greet.py": '''PREFIX = "hello"
+
+
+def decorate(text):
+    return text
+
+
+def greeting(name):
+    return finish(PREFIX + " " + name)
+
+
+def finish(text):
+    return text
+'''}
+
+
+def resolver(tmp_path, code):
+    p = tmp_path / "resolver.py"
+    p.write_text(code)
+    return f"{sys.executable} {p}"
+
+
+def test_clean_merge_that_disables_a_patch_is_noticed_and_repaired(toy, tmp_path):
+    """Upstream stops calling the patched function. Git merges it without a word."""
+    fix = "import sys; sys.stdin.read(); s=open('greet.py').read(); " \
+          "s=s.replace('def finish(text):\\n    return text\\n','def finish(text):\\n    return text.upper()\\n'); " \
+          "open('greet.py','w').write(s); print('SUMMARY: moved to finish')"
+    t = toy(resolver(tmp_path, fix))
+    tip = t.commit("rename", RENAME)
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    assert r["patches"]["shout"] == "repaired"
+    works(t)
+    tip = t.commit("next", {"b": "1"})          # the repair is carried on without asking again
+    r = t.night("n2")
+    assert (r["base"], r["patches"]["shout"]) == (tip, "kept")
+    works(t)
+
+
+@pytest.mark.parametrize("cheat", [
+    "import os; os.remove('tests/test_shout.py')",
+    "open('tests/test_shout.py','w').write('def test_shout():\\n    assert True\\n')",
+    "pass",
+    "raise SystemExit(1)",
+])
+def test_a_cheating_or_useless_resolver_never_gets_through(toy, tmp_path, cheat):
+    t = toy(resolver(tmp_path, "import sys; sys.stdin.read()\n" + cheat))
+    good = t.commit("fine", {"a": "1"})
+    t.commit("rename", RENAME)
+    r = t.night("n1")
+    assert r["base"] == good, r
+    works(t)
+
+
+def test_conflict_is_resolved_once(toy, tmp_path):
+    fix = "import sys,re; sys.stdin.read(); s=open('greet.py').read(); " \
+          "s=re.sub(r'<{7}.*?>{7}[^\\n]*\\n','PREFIX = \"good day\"  # new\\n',s,flags=re.S); open('greet.py','w').write(s)"
+    t = toy(resolver(tmp_path, fix))
+    tip = t.edit("touch same line", "greet.py", 'PREFIX = "hello"', 'PREFIX = "hello"  # new')
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], r["patches"]["polite"]) == ("advanced", tip, "repaired"), r
+    works(t)
+
+
+def test_asks_only_after_several_stuck_nights(toy):
+    t = toy()
+    t.commit("rename", RENAME)
+    assert [t.night(f"n{i}")["outcome"] for i in range(3)] == ["held", "held", "asked"]
+    works(t)
+
+
+@pytest.mark.parametrize("stage", ["after_stop", "after_snapshot", "after_point", "after_start", "after_healthy"])
+def test_killed_in_the_middle_of_a_switch(toy, stage):
+    """kill -9 at every step; the next run first puts things right, then updates."""
+    t = toy()
+    tip = t.commit("next", {"a": "1"})
+    r = t.night("n1", NK_TEST_CRASH=stage)
+    assert "crashed" in r
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
+
+
+def test_back_goes_to_the_previous_version(toy):
+    t = toy()
+    t.commit("next", {"a": "1"})
+    t.night("n1")
+    assert t.nk("back").returncode == 0
+    works(t)
+    assert not (t.root / "app" / "a").exists()
+
+
+def test_watch_undoes_a_version_that_dies_later(toy):
+    t = toy()
+    t.edit("dies after 3 hits", "app.py", "    def do_GET(self):\n", "    n = 0\n    def do_GET(self):\n        H.n += 1\n"
+           "        if H.n > 3 and data.endswith('/data'): import os; os._exit(1)\n")
+    assert t.night("n1")["outcome"] in ("advanced", "undone")
+    from nightkeep.config import Config
+    from nightkeep.engine import Engine
+    for _ in range(6):
+        try:
+            t.ask()
+        except OSError:
+            break
+    Engine(Config.load(t.config), "n1").watch(12, every=0.1, strikes=1)
+    assert t.ask() == "GOOD DAY ANN"
+
+
+if os.environ.get("NK_DEBUG"):
+    pytest.main()

@@ -1,0 +1,42 @@
+# Nightkeep profile for a customised Hermes Agent. Paths are relative to this file.
+[project]
+name = "hermes"
+state = "~/.nightkeep/hermes"
+app = "~/.nightkeep/hermes/app"
+data = "~/.hermes"
+
+[upstream]
+url = "https://github.com/NousResearch/hermes-agent"
+branch = "main"
+
+[commands]
+setup = "UV_PYTHON=3.14 uv sync -q --frozen --group dev --group test --extra messaging"
+lint = '''.venv/bin/ruff check --isolated -q --select F821,F822,F823 --output-format concise --exclude .nk . ; \
+.venv/bin/ty check --ignore all --error unresolved-reference --error unresolved-import --error unknown-argument \
+ --error missing-argument --error too-many-positional-arguments --output-format concise \
+ agent gateway cron tools hermes_cli plugins/platforms/signal *.py'''
+test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0 \
+ HERMES_PYTHON="$PWD/.venv/bin/python" bash scripts/run_tests.sh -j 4 $NK_TESTS'''
+start = "systemctl --user start hermes-gateway"
+stop = "systemctl --user stop hermes-gateway"
+probe = 'python3 "$NK_ROOT/probe.py" live "$NK_LIVE_DATA" "${API_SERVER_PORT:-8642}"'
+rehearse_start = 'exec bash "$NK_ROOT/rehearse.sh"'
+rehearse_probe = 'python3 "$NK_ROOT/probe.py" rehearsal "$NK_DATA" "$NK_PORT"'
+sanitize = '"$NK_APP/.venv/bin/python" "$NK_ROOT/sanitize.py" "$NK_DATA" "$NK_PORT"'
+
+[tests]
+duty_dir = "duty"
+duty_test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0 \
+ PYTHONPATH="$PWD" .venv/bin/python -m pytest -q -rfE -p no:cacheprovider --rootdir=.nk/duty $NK_TESTS'''
+
+[data]
+copy_exclude = ["logs", "cache", "audio_cache", "image_cache", "installs", "runtime", "backups", "node_modules",
+                "*.lock", "*.sock", "*.pid", "checkpoints"]
+
+[limits]
+start_timeout = 90
+soak_seconds = 10
+
+[resolver]
+# Any command that reads a task on stdin and edits the files in the current folder.
+resolver = "bash \"$NK_ROOT/../resolvers/claude.sh\""
