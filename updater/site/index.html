@@ -62,8 +62,10 @@ const need=[
 ["For selling: conversations with companies","Contacts, contracts and payments are yours. Suggested stop rule from the brief: fewer than 2 paid pilots after 10 conversations."]];
 const state=[
 ["Works now","All ten patches stack cleanly on their 10 November base; their 613 tests pass there. A real Hermes gateway starts on a data copy and answers new chats, streamed chats, old chats with their history, and Signal messages, against a stand-in model."],
-["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch. 22 automatic tests."],
-["Not proven yet","A real conflict solved on the Hermes history, and any night scored by the judge. The hidden nights from 1 December are held by a separate agent and get scored once, at the end. Two unrelated projects come after that."]];
+["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch. 35 automatic tests."],
+["Works now, on real Hermes history","By its own checks: real conflicts solved, a patch that a clean merge had switched off noticed and repaired, and bad versions kept from going live, on the first eight November nights."],
+["Works now, on a second project","It also updates a modified Uptime Kuma, a Node program, on that project's real history. This was for finding faults: it lost one night to a false alarm and could damage a database when going back. Both are fixed."],
+["Not proven yet","Any night scored by the judge, and the 95% goal. The hidden nights from 1 December are held by a separate agent and get scored once, at the end. Two unrelated projects come after that."]];
 const cards=a=>a.map(([h,t])=>`<div><h3>${esc(h)}</h3><p class="dim">${esc(t)}</p></div>`).join('');
 $('need').innerHTML=cards(need);$('state').innerHTML=cards(state);
 $('copy').onclick=()=>navigator.clipboard.writeText($('cmd').textContent).then(()=>$('copy').textContent='Copied',()=>$('copy').textContent='Select the text to copy it');

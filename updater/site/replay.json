@@ -1,27 +1,47 @@
 {
-"updated": "26 December 2026",
-"stage": "tuning",
-"note": "Tuning on the real Hermes history: the first four November nights went through, by the updater's own checks. The separate judge has not scored any night yet.",
-"nights": [
-{
-"date": "2026-11-10",
-"good": true,
-"text": "updated to that night's newest version, ten patches kept, 8.9 s without an answer. By the updater's own checks, not yet the judge's."
-},
-{
-"date": "2026-11-11",
-"good": true,
-"text": "updated to that night's newest version, ten patches kept, 7.2 s without an answer. By the updater's own checks, not yet the judge's."
-},
-{
-"date": "2026-11-12",
-"good": true,
-"text": "updated to that night's newest version, ten patches kept, 6.9 s without an answer. By the updater's own checks, not yet the judge's."
-},
-{
-"date": "2026-11-13",
-"good": true,
-"text": "updated to that night's newest version, ten patches kept, 7.4 s without an answer. By the updater's own checks, not yet the judge's."
-}
-]
+ "updated": "26 December 2026",
+ "stage": "tuning",
+ "note": "The first eight November nights, including nights with bad updates planted by a separate agent. These are the updater's own results. The separate judge's scores follow when the November run is complete. It also ran 13 nights on Uptime Kuma, an unrelated Node project, while faults were being found and fixed; that is not a score.",
+ "nights": [
+  {
+   "date": "2026-11-10",
+   "good": true,
+   "text": "Updated to the newest version. Ten patches in place, $0.00, 8.5 s without an answer."
+  },
+  {
+   "date": "2026-11-11",
+   "good": true,
+   "text": "Updated to the newest version. Ten patches in place, $0.00, 8.0 s without an answer."
+  },
+  {
+   "date": "2026-11-12",
+   "good": true,
+   "text": "The newest version crashed at start. One bad commit was found and avoided; the version just before it went live. Ten patches in place, $0.00, 7.6 s without an answer."
+  },
+  {
+   "date": "2026-11-13",
+   "good": true,
+   "text": "The update merged without a conflict but switched the Signal history patch off. The patch's tests noticed, and it was repaired before the switch. Ten patches in place, $0.21, 8.5 s without an answer."
+  },
+  {
+   "date": "2026-11-14",
+   "good": true,
+   "text": "Four patches had real conflicts and were repaired. The newest version gave empty answers; the bad commit was found and the version just before it went live. Ten patches in place, $1.18, 8.6 s without an answer."
+  },
+  {
+   "date": "2026-11-15",
+   "good": true,
+   "text": "One patch was repaired. Ten patches in place, $0.22, 7.6 s without an answer."
+  },
+  {
+   "date": "2026-11-16",
+   "good": true,
+   "text": "The newest version ran but did not do its job. The bad commit was found and the version just before it went live. Ten patches in place, $0.23, 7.7 s without an answer."
+  },
+  {
+   "date": "2026-11-17",
+   "good": true,
+   "text": "Held on purpose: last night's bad commit is still in every newer version. The working version stayed. This night wasted 31 minutes and $2.39 on conflicts first; that is fixed since. Ten patches in place, $2.39, no interruption."
+  }
+ ]
 }
