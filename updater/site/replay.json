@@ -1,7 +1,7 @@
 {
  "updated": "26 December 2026",
  "stage": "tuning",
- "note": "A separate judge scored all 21 November nights as good, planted bad updates included, in one clean run with unchanged code. Recorded cost: $5.32. On the same nights, plain merging was good on 5 of 21 and hermes update on 2 of 21. I improved the updater on these nights, so this is not the final result. The final run, with the hidden nights from 1 December, is being started and is scored once.",
+ "note": "A separate judge scored all 21 November nights as good, planted bad updates included, in one clean run with unchanged code. Recorded cost: $5.32. On the same nights, plain merging was good on 5 of 21 and hermes update on 2 of 21. I improved the updater on these nights, so this is not the final result. The final run, with the hidden nights from 1 December, was spoiled by a restart of the test machine on its last ten nights; its score stays sealed until you decide how to go on.",
  "nights": [
   {
    "date": "2026-11-10",

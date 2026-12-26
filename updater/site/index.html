@@ -50,11 +50,12 @@ pre{background:var(--deep);padding:16px;border-radius:12px;overflow-x:auto;font:
 <pre id="cmd">git clone --depth 1 -b claude/lucid-tesla-31zrh9 https://github.com/lkz-de/hermes-agent nightkeep-try
 python3 nightkeep-try/updater/demo.py</pre><button class="copy" id="copy">Copy the commands</button></section>
 
-<section class="band deep"><h2>What I need from you</h2><p>The first item holds up the final comparison. The rest are for the steps after the replay.</p><div class="need" id="need"></div></section>
+<section class="band deep"><h2>What I need from you</h2><p>The first two items hold up the final comparison. The rest are for the steps after the replay.</p><div class="need" id="need"></div></section>
 <section class="band"><h2>What is proven, and what is not</h2><div class="need" id="state"></div></section></main>
 <script>{
 const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const need=[
+["Now: how to go on with the final test","One: may the 46 Hermes nights be run once more with the same locked updater, about 5.5 hours, with both results shown? Two: on the first other project the judge asks the service once a second whether it is up, and that makes one of the project's own live checks fail. The check has to be corrected before that run, which is a change after the lock and would be stated next to the score."],
 ["Now: a yes or no to two steps for the rivals","The permission system refused both. One: export Hermes at commit 000940c75f (25 December) from the hidden clone so that `hermes update` can be pinned to it. Two: run the rival coding agent for real, as headless Claude on your account, at most $3 a night, so about $138 for 46 nights."],
 ["When the replay works: your list of local changes","What your server really runs is unknown to me. The ten branches are what I test with. Output of git status, git log and git diff against upstream from the server is enough."],
 ["When the replay works: a copy of your database, secrets removed","Until then I test on invented chats, groups and jobs. The updater's own copying step already blanks tokens; I can give you the exact command."],
@@ -62,10 +63,10 @@ const need=[
 ["For selling: conversations with companies","Contacts, contracts and payments are yours. Suggested stop rule from the brief: fewer than 2 paid pilots after 10 conversations."]];
 const state=[
 ["Works now","All ten patches stack cleanly on their 10 November base; their 613 tests pass there. A real Hermes gateway starts on a data copy and answers new chats, streamed chats, old chats with their history, and Signal messages, against a stand-in model."],
-["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch. 52 automatic tests."],
+["Works now, on the small service","Avoids import errors, hangs, silent replies and lossy migrations; repairs a patch that upstream disabled without a conflict; survives being killed at every step of a switch, but not yet at every earlier step of a night. 52 automatic tests."],
 ["Works now, on real Hermes history","Scored by the separate judge: all 21 November nights good. Real conflicts solved, a patch that a clean merge had switched off noticed and repaired, and no broken version left running."],
 ["Works now, on a second project","It also updates a modified Uptime Kuma, a Node program, on that project's real history. This was for finding faults: it lost one night to a false alarm and could damage a database when going back. Both are fixed."],
-["Not proven yet","The 95% goal. It is decided on the hidden nights from 1 December, scored once at the end, and on two unrelated projects that a separate agent picked. Both are set up. The final run is being started."]];
+["Not proven yet","The 95% goal. It is decided on the hidden nights from 1 December, scored once at the end, and on two unrelated projects that a separate agent picked. Both are set up. The first final run on Hermes is finished, but its last ten nights (16 to 25 December) are not a fair test: the test machine restarted in the middle of a night, and the updater could not start its work again on any later night. That is also a real weakness in the updater, because a server can restart too. Its score stays sealed. The runs on the two other projects have not been judged."]];
 const cards=a=>a.map(([h,t])=>`<div><h3>${esc(h)}</h3><p class="dim">${esc(t)}</p></div>`).join('');
 $('need').innerHTML=cards(need);$('state').innerHTML=cards(state);
 $('copy').onclick=()=>navigator.clipboard.writeText($('cmd').textContent).then(()=>$('copy').textContent='Copied',()=>$('copy').textContent='Select the text to copy it');
