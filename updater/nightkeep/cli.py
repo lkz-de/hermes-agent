@@ -1,4 +1,4 @@
-"""Command line: adopt, run, watch, back, status."""
+"""Command line: adopt, check, run, watch, back, status."""
 from __future__ import annotations
 
 import argparse
@@ -19,6 +19,7 @@ def main(argv=None) -> int:
     p.add_argument("checkout", type=Path)
     p.add_argument("--base", help="upstream commit the patches sit on (default: found by git)")
     p.add_argument("--names", help="file with one patch name per line, oldest first")
+    sub.add_parser("check", help="test the setup itself: probe, rehearsal, and whether each change's tests prove anything")
     sub.add_parser("run", help="one night: take in upstream, prove it, switch, go back if unhealthy")
     p = sub.add_parser("watch", help="keep probing after a switch and go back if it stops working")
     p.add_argument("--for", dest="seconds", type=float, default=3600)
@@ -31,6 +32,11 @@ def main(argv=None) -> int:
         if a.cmd == "adopt":
             names = Path(a.names).read_text().split() if a.names else None
             Engine(cfg, a.night).adopt(a.checkout.resolve(), a.base, names)
+        elif a.cmd == "check":
+            with lock(cfg.state / "lock"):
+                found = Engine(cfg, a.night).check()
+            print("\n".join(("ok    " if ok else "FAIL  ") + text for ok, text in found))
+            return 0 if all(ok for ok, _ in found) else 1
         elif a.cmd == "run":
             return 0 if Engine(cfg, a.night).run_night()["outcome"] != "asked" else 2
         elif a.cmd == "watch":

@@ -308,3 +308,26 @@ def test_watch_undoes_a_version_that_dies_later(toy):
 
 if os.environ.get("NK_DEBUG"):
     pytest.main()
+
+
+def test_check_tells_which_change_is_unprotected(toy):
+    t = toy()
+    r = t.nk("check")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "FAIL" not in r.stdout and "shout: its tests fail without it" in r.stdout
+    text = t.config.read_text()
+    (t.root / "duty" / "polite").mkdir(parents=True)
+    (t.root / "duty" / "polite" / "test_nothing.py").write_text("def test_nothing():\n    pass\n")
+    t.config.write_text(text.replace("[limits]", f"[tests]\nduty_dir = \"{t.root}/duty\"\ntest_file = \"nothing-matches\"\n"
+                                     "duty_test = \"" + f"{sys.executable} -m pytest -q -rfE -p no:cacheprovider $NK_TESTS\"\n[limits]"))
+    out = t.nk("check").stdout
+    assert "FAIL  shout: no test at all" in out
+    assert "FAIL  polite: its tests also pass without it" in out     # written after adopt, and seen
+
+
+def test_adopt_refuses_a_setup_that_cannot_pass_its_own_rehearsal(toy):
+    t = toy()
+    t.config.write_text(t.config.read_text().replace("app.py $NK_DATA", "nosuch.py $NK_DATA").replace("/state\"", "/state2\""))
+    r = t.nk("adopt", str(t.root / "mine"))
+    assert r.returncode == 1 and "fails its own rehearsal" in r.stdout, r.stdout + r.stderr
+    works(t)

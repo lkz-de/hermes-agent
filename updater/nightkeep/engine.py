@@ -81,14 +81,52 @@ class Engine:
         tree = Tree(rel, self.repo.sha("HEAD", rel))
         if not self.checks.prepare(tree).ok:
             raise Stop("dependencies do not install: " + tree.setup.tail())
-        if cfg.duty_dir and cfg.duty_dir.is_dir():
-            shutil.copytree(cfg.duty_dir, rel / ".nk" / "duty")
+        self.refresh_duty(rel)
         self.repo.git("update-ref", "refs/nightkeep/release/current", tree.commit)
         self.state = {"current": {"release": str(rel), "commit": tree.commit, "base": base, "night": self.night},
                       "original": names, "held": 0}
+        if cfg.data and cfg.rehearse_start:
+            self.normal_changes()       # stops here if the version you run today cannot pass its own rehearsal
         self.save()
         point(cfg.app, rel)
         self.log("adopted", base=base[:12], patches=len(names))
+
+    def refresh_duty(self, release: Path) -> None:
+        """Take in duty tests written since. Ones a repair has adapted to a newer upstream stay as they are."""
+        src, dst = self.cfg.duty_dir, release / ".nk" / "duty"
+        if not src or not src.is_dir():
+            return
+        fresh = release.name.endswith("-start")         # nothing has been adapted yet
+        dst.mkdir(parents=True, exist_ok=True)
+        for p in src.iterdir():
+            if p.is_dir() and (fresh or not (dst / p.name).exists()):
+                shutil.copytree(p, dst / p.name, dirs_exist_ok=True)
+            elif p.is_file():
+                shutil.copy2(p, dst / p.name)
+
+    def check(self) -> list[tuple[bool, str]]:
+        """Is the setup worth trusting? [(ok, what was found)]"""
+        cfg, cur, c, out = self.cfg, self.state["current"], self.checks, []
+        tree = Tree(Path(cur["release"]), cur["commit"])
+        c.prepare(tree)
+        self.refresh_duty(tree.path)
+        out.append((not cfg.probe or self.healthy(30), "the live service passes the probe"))
+        if cfg.data and cfg.rehearse_start:
+            bad = self.rehearse_once(tree, "after")
+            out.append((not bad, "today's version passes the rehearsal" + (f": {bad.text[-1500:]}" if bad else "")))
+        else:
+            out.append((False, "no rehearsal is set up: bad versions show only after the switch"))
+        for name, commit in self.repo.stack(cur["base"], cur["commit"]):
+            tests = [f for f in self.repo.patch_files(commit) if c.is_test(f)]
+            duty = [f".nk/duty/{name}"] if (cfg.duty_dir and (cfg.duty_dir / name).is_dir()) else []
+            if not tests and not duty:
+                out.append((False, f"{name}: no test at all, so nobody will notice when it stops working"))
+                continue
+            red = {**c.tests(tree, tests), **c.tests(tree, duty, True)}
+            out.append((not red, f"{name}: its tests pass" + (f", except {', '.join(red)}\n{next(iter(red.values()))[-1500:]}" if red else "")))
+            idle = self.without_patch_passes(tree, cur["base"], name, self.repo.patch_files(commit))
+            out.append((not idle, f"{name}: its tests " + ("also pass without it, so they prove nothing" if idle else "fail without it, as they should")))
+        return out
 
     # -- the night -----------------------------------------------------------
     def run_night(self) -> dict:
@@ -121,6 +159,7 @@ class Engine:
 
     def advance(self) -> tuple[str, str]:
         cur = self.state["current"]
+        self.refresh_duty(Path(cur["release"]))
         tip = self.repo.fetch(self.cfg.upstream_url, self.cfg.upstream_branch)
         steps = self.repo.first_parents(cur["base"], tip)
         self.log("fetched", tip=tip[:12], new_commits=len(steps))

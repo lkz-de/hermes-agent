@@ -41,4 +41,4 @@ soak_seconds = 10
 
 [resolver]
 # Any command that reads a task on stdin and edits the files in the current folder.
-resolver = "bash \"$NK_ROOT/../resolvers/claude.sh\""
+resolver = "bash \"$NK_HOME/resolvers/claude.sh\""

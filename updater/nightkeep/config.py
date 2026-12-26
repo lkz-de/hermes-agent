@@ -73,7 +73,7 @@ class Config:
 
     def env(self, **extra) -> dict:
         e = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "VIRTUAL_ENV", "PYTHONPATH"))}
-        e.update(NK_ROOT=str(self.root), NK_STATE=str(self.state), NK_APP=str(self.app))
+        e.update(NK_HOME=str(Path(__file__).resolve().parent.parent), NK_ROOT=str(self.root), NK_STATE=str(self.state), NK_APP=str(self.app))
         if self.data:
             e["NK_LIVE_DATA"] = str(self.data)
         e.update({k: str(v) for k, v in extra.items()})

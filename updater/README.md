@@ -28,22 +28,44 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 |---|---|
 | `[project] state, app, data` | Nightkeep's own folder; the symlink your service runs from; the live data folder |
 | `[upstream] url, branch` | Where new versions come from |
-| `[commands] setup` | Install dependencies inside the new version's folder |
-| `start`, `stop` | Start and stop the live service |
-| `probe` | Exit 0 only if the live service **really does its job**, not merely that it runs |
+| `[commands] setup` | Install dependencies, and build if needed, inside the new version's folder |
+| `start`, `stop` | Start and stop the live service. `start` returns at once; `stop` waits until it has stopped |
+| `probe` | Exit 0 only if the live service **really does its job** |
 | `rehearse_start` | Run `$NK_RELEASE` in the foreground on the data copy `$NK_DATA`, at port `$NK_PORT` |
 | `rehearse_probe` | Like `probe`, for that rehearsal |
-| `sanitize` | Make the data copy safe to start: no real accounts, no real messages sent |
-| `lint` | Print one finding per line. Findings that plain upstream has too are ignored |
+| `sanitize` | Make the data copy `$NK_DATA` safe to start: no real accounts, no real messages sent |
+| `lint` | Print one finding per line as `path:line: text`, with paths relative to the version's folder |
 | `test` | Run the test files named in `$NK_TESTS` |
-| `[tests] duty_dir, duty_test` | A folder `duty/<change name>/` of tests, and the command that runs them |
+| `[tests] duty_dir, duty_test` | A folder `duty/<change name>/` of tests, and the command that runs the ones in `$NK_TESTS` |
+| `failed_line` | How a failed test looks in the output. The default fits pytest: `FAILED path::name` |
+| `critical_tests` | Upstream test files that must stay green. Leave it empty unless you are sure of them |
 | `[data] guard_files` | Files, besides SQLite databases, whose content must survive |
-| `[data] ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
-| `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder |
+| `ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
+| `copy_exclude` | Files not worth copying: logs, caches, locks |
+| `[limits] port` | First of about 60 free ports for rehearsals. Stay below 32768 |
+| `start_timeout`, `night_seconds` | How long a start and a whole night may take |
+| `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder. `$NK_HOME/resolvers/claude.sh` uses Claude Code |
 | `night_usd` | The most the resolver may spend in one night, $3 unless you change it |
 
-The better `probe` and the duty tests are, the more Nightkeep can notice. A change without any test can break
-without a conflict and without anyone noticing.
+Commands run in bash. `test`, `lint`, `setup`, `rehearse_start` and `rehearse_probe` run in the new version's folder.
+Available everywhere: `$NK_HOME` (this folder), `$NK_ROOT` (your settings file's folder), `$NK_APP`, `$NK_LIVE_DATA` and
+`$NK_STATE`. `$NK_TMP` is an empty folder for tests.
+
+### What decides whether this works
+
+- **The probe does a user's job from end to end.** Let it write something, read it back, use data that existed before,
+  and look at the content of the answer. "The port is open" misses most bad updates. If there is a background job
+  that matters, wait until it has really run.
+- **The rehearsal checks the same things** and covers what cannot be tried on the live service.
+- **Each of your changes has a duty test** that starts from the outside, as a user would see it, and fails on plain
+  upstream. Without a test, a change can stop working with no conflict and nobody would notice. Do not test internal
+  names: upstream renames them.
+- **Keep the environment clean.** Run tests with `env -i`, a fixed PATH and `HOME="$NK_TMP"`, so that nothing touches your
+  own files.
+- **Keep the rehearsal harmless.** Replace addresses and tokens in the copy, and let nothing reach the internet that
+  must not be sent twice. `sanitize` may run twice on one copy and has to give the same result.
+- **Check it before you trust it.** After `adopt`, run `check`: it tries the probe and the rehearsal, and it tells you
+  whether each change's tests pass with the change and fail without it. Also stop the service once and see `probe` fail.
 
 Then take over the existing install. Your own commits on top of upstream become the changes it keeps:
 
@@ -51,11 +73,21 @@ Then take over the existing install. Your own commits on top of upstream become 
 python3 -m nightkeep -c nightkeep.toml adopt /path/to/checkout
 ```
 
+Test the setup itself:
+
+```bash
+python3 -m nightkeep -c nightkeep.toml check
+```
+
 Run one night, by hand first and later from a timer:
 
 ```bash
 python3 -m nightkeep -c nightkeep.toml run
 ```
+
+Commands are run from this folder (`updater/`), or with it on `PYTHONPATH`. `adopt` first runs your
+present version on a copy of the data, and stops if that fails, so a mistake in the rehearsal shows up at once. A change is
+named by the line `Nightkeep-Patch: <name>` in its commit message, else by its subject; `adopt --names <file>` sets names.
 
 Other commands: `status` shows what runs and what happened to each change, `back` returns to the version before,
 and `watch` keeps probing after a switch and goes back if the service stops working.

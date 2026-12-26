@@ -49,4 +49,4 @@ soak_seconds = 10
 port = 28020
 
 [resolver]
-resolver = "bash \"$NK_ROOT/../../resolvers/claude.sh\""
+resolver = "bash \"$NK_HOME/resolvers/claude.sh\""
