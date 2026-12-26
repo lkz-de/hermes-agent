@@ -801,6 +801,13 @@ def cmd_report(top=15):
     bar = d0["costs"][f"0.0|{BLOCK}"]["luck_bar_t"]
     m5 = elig & (tfs == "5m"); rw0 = np.array(d0["costs"][f"0.0|{BLOCK}"]["rw"], int); s5 = rw0[tfs[rw0] == "5m"]
     X5 = P[m5].T; _, adj5, bar5 = romano_wolf(X5, W); k5 = np.flatnonzero(m5)[adj5 <= ALPHA]
+    # Descriptive only: up to which fee does any rule still beat the luck bar?
+    fine = []
+    for c in (.000025, .00005, .000075, .0001, .000125, .00015, .000175, .0002):
+        fine.append(dict(cost_pct=round(c * 100, 4), survive=int((romano_wolf((P[ix] - c * U[ix]).T, W)[1] <= ALPHA).sum())))
+    held = lambda x: dict(risk(x), compounded_total=float(np.prod(1 + x) - 1),
+                          compounded_mdd=float((1 - np.cumprod(1 + x) / np.maximum.accumulate(np.cumprod(1 + x))).max()))
+    later_cost = {f"{c * 100:g}": int(((P2[rw0] - c * U2[rw0]).mean(1) > 0).sum()) for c in COSTS}
     out = dict(
         verdict_note="Survivors are for paper trading only. No live orders.",
         registry=dict(rules=len(reg), sha256=REGISTRY_SHA256, eligible=int(elig.sum()),
@@ -809,8 +816,9 @@ def cmd_report(top=15):
         windows=dict(selection=["2020-01-01", "2023-12-31", T], later=["2024-01-01", "2026-11-30", T2],
                      later_warning="Already looked at in earlier scouting. Not a clean final test.", sealed_from="2026-12-01"),
         method=dict(test="Romano-Wolf stepdown, one-sided, 5% per cost level", bootstrap="stationary, days", mean_block_days=BLOCK, draws=BOOT),
-        benchmarks=dict(hold_selection=risk(b), hold_later=risk(b2), nothing=dict(ann=0, sharpe=0, mdd=0)),
+        benchmarks=dict(hold_selection=held(b), hold_later=held(b2), nothing=dict(ann=0, sharpe=0, mdd=0)),
         by_cost=by_cost,
+        fee_ladder=fine, no_cost_survivors_positive_later_by_cost=later_cost,
         five_minute_only=dict(rules=int(m5.sum()), luck_bar_t=round(bar5, 3), survive_no_cost=len(k5),
                               positive_later=int((P2[k5].mean(1) > 0).sum()),
                               max_breakeven_pct=round(float(be1[k5].max()) * 100, 4) if len(k5) else None,
