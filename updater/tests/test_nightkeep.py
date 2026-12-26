@@ -158,6 +158,7 @@ def test_a_remembered_answer_still_counts_as_repaired(toy, tmp_path):
     t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")
     r = t.night("n1")
     assert (r["outcome"], r["base"], r["patches"]["polite"]) == ("advanced", good, "repaired"), r
+    assert "import error" in r["reason"], "the report names the bad commit, not the repair"
     works(t)
 
 

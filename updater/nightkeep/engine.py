@@ -176,7 +176,8 @@ class Engine:
             self.log("tip_rejected", reason=str(e))
             tree, tip = self.fall_back(steps, e)
         self.switch(tree, tip)
-        return "advanced", "" if tip == steps[-1] else f"stopped {len(steps) - steps.index(tip) - 1} commits below the tip: {self.notes[-1]}"
+        return "advanced", "" if tip == steps[-1] else f"stopped {len(steps) - steps.index(tip) - 1} commits below the tip: " + \
+            next(n for n in self.notes if n.startswith("held back at"))
 
     # -- building a release ----------------------------------------------------
     def build(self, target: str, use_resolver: bool = True, tag: str = "") -> Tree:
