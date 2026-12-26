@@ -108,6 +108,52 @@ named by the line `Nightkeep-Patch: <name>` in its commit message, else by its s
 Other commands: `status` shows what runs and what happened to each change, `back` returns to the version before,
 and `watch` keeps probing after a switch and goes back if the service stops working.
 
+### Every night from a timer (systemd)
+
+`/etc/systemd/system/nightkeep.service`, with your own user, paths and settings file:
+
+```ini
+[Unit]
+Description=Nightkeep: one night
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=me
+WorkingDirectory=/opt/nightkeep/updater
+Environment=PATH=/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -m nightkeep -c /etc/nightkeep/nightkeep.toml run
+ExecStart=/usr/bin/python3 -m nightkeep -c /etc/nightkeep/nightkeep.toml watch --for 3600
+```
+
+`/etc/systemd/system/nightkeep.timer`:
+
+```ini
+[Unit]
+Description=Nightkeep every night
+
+[Timer]
+OnCalendar=*-*-* 03:10
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Turn it on:
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now nightkeep.timer
+```
+
+- **Let `start` go through systemd too** (`systemctl start yourservice`), and allow this user to do that without a
+  password. A service that `start` launches directly belongs to the nightly job, and systemd ends it with the job.
+- `PATH` has to find what your commands use, such as `git`, `uv`, `node` and `claude`.
+- `run` ends with code 2 when it needs you, so the unit shows as failed; add `OnFailure=` to be told. `watch` is
+  skipped then. A night that is held or undone ends with code 0.
+- `Persistent=true` makes up for a night on which the machine was off.
+
 ## Limits
 
 - Data comparison understands SQLite and plain files. Other databases are not compared or snapshotted.
