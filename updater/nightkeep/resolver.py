@@ -42,10 +42,12 @@ def upstream_story(repo: Repo, old: str, new: str, paths: list[str]) -> str:
             f"See one with `git show <id> -- <file>`, or all with `git diff {old[:12]} {new[:12]} -- <file>`.\n")
 
 
-def conflict_task(repo: Repo, name: str, original: str, carried: str, files: list[str], old: str, new: str,
-                  test_hint: str) -> str:
+def conflict_task(repo: Repo, name: str, original: str, carried: str, files: list[str], gone: list[str],
+                  old: str, new: str, test_hint: str) -> str:
     return (f"A nightly update is carrying the owner's patch '{name}' onto a newer upstream version. "
-            f"Applying it left conflict markers in:\n" + "".join(f"  {f}\n" for f in files) +
+            f"Applying it conflicts in:\n" + "".join(f"  {f}\n" for f in files) +
+            ("Upstream deleted or moved these, so they are already removed here. Find where their code lives now and "
+             "move the patch's effect there; do not bring the files back:\n" + "".join(f"  {f}\n" for f in gone) if gone else "") +
             "Resolve every conflict and make the patch work on the new version.\n" + RULES + test_hint +
             upstream_story(repo, old, new, files) +
             f"\n=== The patch as the owner wrote it ===\n{show(repo, original)}\n" +

@@ -142,6 +142,14 @@ class Engine:
         touched: dict[str, str] = {}
         for name, commit in self.repo.stack(cur["base"], cur["commit"]):
             files = self.repo.pick(path, commit)
+            solved = self.state.get("solutions", {}).get(name)
+            if files and solved:            # answered before, on another build of this or a held night
+                self.repo.abort_pick(path)
+                if self.repo.pick(path, solved):
+                    self.repo.abort_pick(path)
+                    files = self.repo.pick(path, commit)
+                else:
+                    files, self.repo.remembered = None, True
             if files == []:
                 touched[name] = "absorbed"
             elif files:
@@ -157,6 +165,8 @@ class Engine:
             elif self.repo.remembered:
                 touched[name] = "repaired"
             self.repo.label(path, name)
+            if files:
+                self.remember(name, self.repo.sha("HEAD", path))
         old = Path(cur["release"]) / ".nk" / "duty"
         if old.is_dir():
             shutil.copytree(old, path / ".nk" / "duty", dirs_exist_ok=True)
@@ -183,6 +193,11 @@ class Engine:
                 touched[name] = "repaired"
             tree = Tree(path, self.repo.sha("HEAD", path))
         raise GiveUp("not reached")
+
+    def remember(self, name: str, commit: str) -> None:
+        self.state.setdefault("solutions", {})[name] = commit
+        self.repo.git("update-ref", f"refs/nightkeep/solution/{name}", commit)
+        self.save()
 
     def budget(self) -> float:
         left = self.deadline - time.time()
@@ -220,9 +235,10 @@ class Engine:
         self.notes.append(f"{name}: {summary}")
 
     def resolve(self, path: Path, target: str, name: str, commit: str, files: list[str]) -> None:
-        self.log("conflict", patch=name, files=files)
+        gone = self.repo.drop_deleted(path)
+        self.log("conflict", patch=name, files=files, deleted_upstream=gone)
         self.checks.prepare(Tree(path, target))
-        task = resolver.conflict_task(self.repo, name, self.state["original"].get(name, commit), commit, files,
+        task = resolver.conflict_task(self.repo, name, self.state["original"].get(name, commit), commit, files, gone,
                                       self.state["current"]["base"], target, self.test_hint())
         known = self.repo.untracked(path)
         for _ in range(2):
@@ -242,6 +258,9 @@ class Engine:
         known = self.repo.untracked(tree.path)
         self.ask_model(tree.path, name, task, problems[0].kind)
         self.repo.fold(tree.path, target, name, known)
+        mine = [c for n, c in self.repo.stack(target, self.repo.sha("HEAD", tree.path)) if n == name]
+        if len(mine) == 1:
+            self.remember(name, mine[0])
 
     # -- proof -------------------------------------------------------------
     def pure_tree(self, target: str) -> Tree:
@@ -543,6 +562,7 @@ class Engine:
         self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night,
                                  "normal": cur.get("normal", {})}
         del self.state["switching"]
+        self.state.pop("solutions", None)       # they are in the running stack now
         self.save()
         self.repo.git("update-ref", "refs/nightkeep/release/current", tree.commit)
         self.log("switched", base=base[:12], seconds_down=round(down, 1))

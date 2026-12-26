@@ -160,6 +160,31 @@ def test_a_remembered_answer_still_counts_as_repaired(toy, tmp_path):
     works(t)
 
 
+def test_code_moved_out_of_a_deleted_file_is_followed_once(toy, tmp_path):
+    """git has no memory for 'deleted by upstream, changed by the patch'; the updater needs its own."""
+    fix = f"""import sys, os; sys.stdin.read(); open({str(tmp_path / 'calls')!r}, 'a').write('x')
+assert not os.path.exists('greet.py')
+s = open('words.py').read()
+s = s.replace('return text\\n', 'return text.upper()\\n') if 'upper' not in s else s.replace('"hello"', '"good day"')
+open('words.py', 'w').write(s)
+for f in os.listdir('tests'):
+    if f.endswith('.py'):
+        t = open('tests/' + f).read(); open('tests/' + f, 'w').write(t.replace('from greet', 'from words'))
+"""
+    t = toy(resolver(tmp_path, fix))
+    (t.up / "words.py").write_text((t.up / "greet.py").read_text() + "\n\n" + "# the greeting lives here now\n" * 40)
+    (t.up / "greet.py").unlink()
+    (t.up / "app.py").write_text((t.up / "app.py").read_text().replace("from greet", "from words"))
+    good = t.commit("move", {"tests/test_greet.py": (t.up / "tests/test_greet.py").read_text().replace("greet ", "words ")})
+    r = t.night("n1", NK_TEST_CRASH="after_snapshot")        # solved, but the switch is cut off
+    assert "crashed" in r
+    r = t.night("n2")
+    assert (r["outcome"], r["base"], r["patches"]["shout"]) == ("advanced", good, "repaired"), r
+    assert not (t.root / "app" / "greet.py").exists()
+    assert (tmp_path / "calls").read_text() == "xx", "each patch is worked on once"
+    works(t)
+
+
 def test_no_paid_work_on_a_version_that_cannot_run_anyway(toy, tmp_path):
     t = toy(resolver(tmp_path, f"open({str(tmp_path / 'called')!r}, 'w').write('x'); raise SystemExit(1)"))
     bad = t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")

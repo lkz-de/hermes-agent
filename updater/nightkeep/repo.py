@@ -91,6 +91,20 @@ class Repo:
             return None
         raise Stop(f"cherry-pick failed: {r.tail(500)}")
 
+    def abort_pick(self, cwd: Path) -> None:
+        self.git("cherry-pick", "--abort", cwd=cwd)
+
+    def drop_deleted(self, cwd: Path) -> list[str]:
+        """Conflicted files that the new version no longer has: follow upstream and delete them."""
+        stages: dict[str, set[str]] = {}
+        for ln in filter(None, self.git("ls-files", "-uz", cwd=cwd).split("\0")):
+            meta, name = ln.split("\t", 1)
+            stages.setdefault(name, set()).add(meta.split()[2])
+        gone = [f for f, s in stages.items() if s == {"1", "3"}]
+        if gone:
+            self.git("rm", "-q", "-f", "--", *gone, cwd=cwd)
+        return gone
+
     def staged(self, cwd: Path) -> bool:
         return not self.try_git("diff", "--cached", "--quiet", cwd=cwd).ok
 
