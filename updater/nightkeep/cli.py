@@ -65,7 +65,8 @@ def status(cfg: Config, as_json: bool) -> None:
     if not cur:
         print("nothing adopted yet")
         return
-    print(f"running: upstream {cur['base'][:12]} since {cur['night']} with {len(state['original'])} patches")
+    print(f"running: upstream {cur['base'][:12]} since {cur['night']} with {len(state['original'])} patches: "
+          + ", ".join(state["original"]))
     for n in nights[-14:]:
         changed = ", ".join(f"{k} {v}" for k, v in n["patches"].items() if v != "kept")
         print(f"{n['night']}  {n['outcome']:9} {n['seconds']:6.0f}s ${n['spend_usd']:.2f}  {n['reason'] or changed}")

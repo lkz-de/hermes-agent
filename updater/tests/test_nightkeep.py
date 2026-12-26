@@ -34,6 +34,7 @@ def works(t):
 def test_quiet_and_good_nights(toy):
     t = toy()
     assert t.night("n1")["outcome"] == "current"
+    assert "2 patches: shout, polite" in t.nk("status").stdout
     tip = t.commit("docs", {"README": "x"})
     r = t.night("n2")
     assert (r["outcome"], r["base"]) == ("advanced", tip)

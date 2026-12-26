@@ -52,6 +52,17 @@ Commands run in bash. `test`, `lint`, `setup`, `rehearse_start` and `rehearse_pr
 Available everywhere: `$NK_HOME` (this folder), `$NK_ROOT` (your settings file's folder), `$NK_APP`, `$NK_LIVE_DATA` and
 `$NK_STATE`. `$NK_TMP` is an empty folder for tests.
 
+Good to know:
+
+- `guard_files` and `copy_exclude` are shell patterns matched against the path inside the data folder and against the
+  bare name. `*` also matches `/`. Name what matters (`uploads/*`) rather than `*`, because a guarded file that the
+  service removes in normal use, such as a temporary one, counts as lost. Look at the default `copy_exclude`: a folder
+  of yours called `cache` or `logs` is not copied.
+- A failing probe is repeated until `start_timeout` is over, so it must not mind being run again.
+- Plain upstream, without your changes, is rehearsed as well when the new version fails, to see whose fault it is.
+- The folders in `duty/` carry the names of your changes as `status` shows them.
+- When a duty test fails, the change is suspected first, and the resolver may be called.
+
 ### What decides whether this works
 
 - **The probe does a user's job from end to end.** Let it write something, read it back, use data that existed before,
