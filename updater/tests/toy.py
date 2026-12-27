@@ -56,6 +56,7 @@ rehearse_probe = "{py} {root}/probe.py $NK_PORT"
 [limits]
 start_timeout = 6
 soak_seconds = 0
+rehearse_seconds = {stay}
 night_seconds = 3000
 port = {rport}
 [resolver]
@@ -83,11 +84,11 @@ def block() -> int:
     """100 rehearsal ports of its own for each test, also when tests run in parallel."""
     worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:])
     block.n = getattr(block, "n", 0) + 1
-    return 20000 + 1500 * (worker % 8) + 100 * (block.n % 15)
+    return int(os.environ.get("NK_TEST_PORTS", 20000)) + 1500 * (worker % 8) + 100 * (block.n % 15)
 
 
 class Toy:
-    def __init__(self, root: Path, resolver=""):
+    def __init__(self, root: Path, resolver="", stay=0):
         self.root, self.port = root, free()
         self.up = root / "upstream"
         self.up.mkdir()
@@ -109,7 +110,7 @@ class Toy:
         c.close()
         (root / "data" / "auth.json").write_text(json.dumps({"token": "secret", "n": [1, 2]}))
         self.config = root / "nightkeep.toml"
-        self.config.write_text(CONFIG.format(root=root, py=sys.executable, port=self.port, rport=block(), resolver=resolver))
+        self.config.write_text(CONFIG.format(root=root, py=sys.executable, port=self.port, rport=block(), resolver=resolver, stay=stay))
         self.nk("adopt", str(mine))
         self.engine_start()
 

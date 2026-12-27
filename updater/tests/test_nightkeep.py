@@ -17,8 +17,8 @@ from toy import Toy  # noqa: E402
 def toy(tmp_path):
     made = []
 
-    def make(resolver=""):
-        made.append(Toy(tmp_path, resolver))
+    def make(resolver="", stay=0):
+        made.append(Toy(tmp_path, resolver, stay))
         return made[-1]
     yield make
     for t in made:
@@ -307,6 +307,53 @@ def test_watch_undoes_a_version_that_dies_later(toy):
             break
     Engine(Config.load(t.config), "n1").watch(12, every=0.1, strikes=1)
     assert t.ask() == "GOOD DAY ANN"
+
+
+def freezes(after, where=""):
+    """A new version that answers at first and hangs for good some seconds after its start."""
+    return ("# MIGRATE", f"import time; born = time.time()\n# MIGRATE"), (
+        "    def do_GET(self):\n", f"    def do_GET(self):\n        while time.time() - born > {after}{where}: time.sleep(1)\n")
+
+
+def freeze(t, subject, after, where=""):
+    for old, new in freezes(after, where):
+        text = (t.up / "app.py").read_text().replace(old, new)
+        (t.up / "app.py").write_text(text)
+    return t.commit(subject, {})
+
+
+def test_a_version_that_freezes_later_never_goes_live(toy):
+    t = toy(stay=8)
+    good = t.commit("good", {"a": "1"})
+    freeze(t, "freezes", 4)
+    t.commit("later", {"a": "2"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    assert "freezes" in " ".join(r["notes"])
+    works(t)
+
+
+def test_a_freeze_only_live_is_undone_although_a_restart_helps_and_is_not_installed_again(toy):
+    from nightkeep.config import Config
+    from nightkeep.engine import Engine
+    t = toy()
+    start = json.loads((t.root / "state" / "state.json").read_text())["current"]["base"]
+    freeze(t, "freezes live", 4, " and data.endswith('/data')")
+    assert t.night("n1")["outcome"] == "advanced"
+    e = Engine(Config.load(t.config), "n1")
+    healthy = e.healthy
+    e.healthy = lambda s: healthy(min(s, 3))
+    assert e.watch(25, every=0.5, strikes=2) == "undone"
+    r = json.loads((t.root / "state" / "nights" / "n1.json").read_text())
+    assert (r["outcome"], r["base"]) == ("undone", start), r
+    works(t)
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("held", start), r
+    works(t)
+    tip = t.commit("mended", {"app.py": __import__("toy").APP})
+    r = t.night("n3")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
 
 
 if os.environ.get("NK_DEBUG"):

@@ -14,6 +14,8 @@ sys.path.insert(0, str(HERE))
 from nightkeep.config import Config  # noqa: E402
 from nightkeep.engine import Engine  # noqa: E402
 
+WATCH = 240
+
 
 def main() -> int:
     inst = Path(sys.argv[3]).resolve()
@@ -26,12 +28,15 @@ def main() -> int:
     cfg.start, cfg.stop = f"'{inst}/svc' start", f"'{inst}/svc' stop"
     cfg.port = 20000 + port % 10000
     if info.get("limit_seconds"):
-        cfg.night_seconds = min(cfg.night_seconds, int(info["limit_seconds"]) - 300)
+        cfg.night_seconds = min(cfg.night_seconds, int(info["limit_seconds"]) - 300 - WATCH)
     engine = Engine(cfg, info["night"])
     if not engine.state:
         engine.adopt((inst / "app").resolve())
         engine = Engine(cfg, info["night"])
     rep = engine.run_night()
+    if rep["outcome"] == "advanced":        # as the unit in the README does, only shorter
+        Engine(engine.cfg, info["night"]).watch(WATCH, every=20)
+        rep = json.loads((engine.cfg.state / "nights" / f"{rep['night']}.json").read_text())
     (inst / "report.json").write_text(json.dumps({k: v for k, v in rep.items() if k != "events"}, indent=1))
     return 0
 

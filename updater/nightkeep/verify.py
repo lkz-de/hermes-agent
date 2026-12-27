@@ -34,6 +34,7 @@ class Problem:
     text: str            # evidence, for people and for the resolver
     patch: str = ""      # whose patch has to change; empty = not ours
     key: str = ""
+    after: float = 0     # it did its job first and stopped after this many seconds
 
 
 @dataclass
@@ -148,8 +149,8 @@ class Checks:
         return count
 
     # -- the real service on a copy of the data --------------------------------
-    def service(self, tree: Tree, folder: Path, port: int) -> Problem | None:
-        """Start the release on `folder`, ask it to do its job, stop it."""
+    def service(self, tree: Tree, folder: Path, port: int, stay: float = 0) -> Problem | None:
+        """Start the release on `folder`, ask it to do its job, for `stay` seconds again and again, stop it."""
         cfg = self.cfg
         if listening(port):
             raise Stop(f"another program uses port {port}, so a rehearsal would talk to the wrong one; free it or set `port`")
@@ -167,7 +168,7 @@ class Checks:
                 r = run(cfg.rehearse_probe, cwd=tree.path, env=env, timeout=max(5, end - time.time()))
                 if r.ok and p.poll() is None:
                     self.log("rehearsed", version=tree.commit[:12], seconds=round(time.time() - t0, 1))
-                    return None
+                    return self.stays(p, tree, env, logfile, stay)
                 time.sleep(1)
             text = logfile.read_text(errors="replace")[-5000:]
             return Problem("start", f"The service runs but does not do its job after {cfg.start_timeout} s.\n"
@@ -181,6 +182,32 @@ class Checks:
             kill_group(p.pid)
             p.wait()
             sweep(folder)
+
+    def stays(self, p, tree: Tree, env: dict, logfile: Path, stay: float) -> Problem | None:
+        """Some faults need time: a timer, a leak, a connection that expires. Ask at growing distances, and at the end."""
+        t0, gap = time.time(), 15.0
+        while (left := t0 + stay - time.time()) > 0:
+            try:
+                p.wait(min(gap, left))
+            except subprocess.TimeoutExpired:
+                pass
+            gap, said = min(gap * 2, 120), ""
+            for _ in range(2):          # a miss must happen twice to count
+                if p.poll() is not None:
+                    said = f"it exited with code {p.returncode}"
+                    break
+                r = run(self.cfg.rehearse_probe, cwd=tree.path, env=env, timeout=self.cfg.start_timeout)
+                if r.ok:
+                    said = ""
+                    break
+                said = f"the probe said:\n{r.tail(1500)}"
+            if said:
+                after = round(time.time() - t0, 1)
+                return Problem("start", f"The service worked at first and stopped doing its job within {after} s: {said}\n"
+                               f"Service log:\n{logfile.read_text(errors='replace')[-5000:]}", key="later", after=after)
+        if stay:
+            self.log("kept_working", version=tree.commit[:12], seconds=round(time.time() - t0))
+        return None
 
     def copy_data(self, name: str) -> Path:
         """A fresh copy for one rehearsal. All rehearsals of a night start from the same frozen, made-safe copy."""

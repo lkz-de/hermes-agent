@@ -44,6 +44,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
 | `copy_exclude` | Files not worth copying: logs, caches, locks |
 | `[limits] port` | First of about 60 free ports for rehearsals. Stay below 32768 |
+| `[limits] rehearse_seconds` | How long a finished release has to keep working on the data copy before it may go live. Default 600 |
 | `start_timeout`, `night_seconds` | How long a start and a whole night may take |
 | `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder. `$NK_HOME/resolvers/claude.sh` uses Claude Code |
 | `night_usd` | The most the resolver may spend in one night, $3 unless you change it. A try that is cut off counts as the most it was allowed to spend |
@@ -107,6 +108,11 @@ named by the line `Nightkeep-Patch: <name>` in its commit message, else by its s
 
 Other commands: `status` shows what runs and what happened to each change, `back` returns to the version before,
 and `watch` keeps probing after a switch and goes back if the service stops working.
+
+Some versions start well and stop working later. So a finished release first has to keep working on the data copy for
+`rehearse_seconds` (600 by default; raise it if your nights are long). After the switch, `watch` restarts a failing service
+once. If it fails again within a day, it goes back one version and does not install the failing one a second time. A fault
+that shows only after both of these is found by the next night's run.
 
 ### Every night from a timer (systemd)
 

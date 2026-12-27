@@ -44,9 +44,10 @@ class Engine:
         self.told: set[tuple[str, str]] = set()
         self.refused = ""                               # the model did not even start: a limit, an outage, a login
         self.pure: Tree | None = None
-        self.alone: dict[str, Problem | None] = {}      # upstream commit -> what is wrong with it by itself
+        self.alone: dict[tuple, Problem | None] = {}      # upstream commit and stay -> what is wrong with it by itself
         self.fair: bool | None = None                   # does plain upstream do the job at today's base?
-        self.control_lock, self.measured = threading.Lock(), False
+        self.control_lock, self.measured = threading.Lock(), -1.0
+        self.stay = 0.0                                 # how long plain upstream has to keep working to be cleared
 
     # -- set-up ------------------------------------------------------------
     def save(self) -> None:
@@ -173,14 +174,22 @@ class Engine:
         self.log("fetched", tip=tip[:12], new_commits=len(steps))
         if not steps:
             return "current", "upstream has nothing new"
+        self.not_again(tip)
         try:
             tree = self.build(tip)
         except GiveUp as e:
             self.log("tip_rejected", reason=str(e))
             tree, tip = self.fall_back(steps, e)
+            self.not_again(tip)
         self.switch(tree, tip)
         return "advanced", "" if tip == steps[-1] else f"stopped {len(steps) - steps.index(tip) - 1} commits below the tip: " + \
             next(n for n in self.notes if n.startswith("held back at"))
+
+    def not_again(self, base: str) -> None:
+        """A version that passed every check and then stopped working live is not installed a second time."""
+        if base == self.state.get("left"):
+            text = f"{base[:12]} stopped working here after the switch, and nothing newer is usable yet"
+            raise GiveUp(text, [Problem("upstream", text, key="start")])
 
     # -- building a release ----------------------------------------------------
     def build(self, target: str, use_resolver: bool = True, tag: str = "") -> Tree:
@@ -225,7 +234,7 @@ class Engine:
         self.log("stacked", target=target[:12], touched=touched or "nothing")
         last = None
         for attempt in range(self.cfg.resolver_tries + 1):
-            problems = self.verify(tree, target, set(touched))
+            problems = self.verify(tree, target, set(touched), last_look=use_resolver)
             if not problems:
                 self.patches = touched
                 return tree
@@ -333,7 +342,7 @@ class Engine:
             self.checks.prepare(self.pure)
         return self.pure
 
-    def verify(self, tree: Tree, target: str, touched: set[str]) -> list[Problem]:
+    def verify(self, tree: Tree, target: str, touched: set[str], last_look: bool = False) -> list[Problem]:
         c, repo = self.checks, self.repo
         stack = repo.stack(target, tree.commit)
         names = list(dict.fromkeys(n for n, _ in stack))
@@ -409,7 +418,13 @@ class Engine:
                     return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
                                     "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
                 self.notes.append(f"{n}: upstream seems to do this itself now")
-        return []
+        # 7. everything is fine: now it has to stay fine for a while
+        stay = min(self.cfg.rehearse_seconds, max(60.0, self.deadline - time.time() - 300))
+        trial = self.rehearse(tree, target, names, owner, stay) if last_look and stay > 0 else []
+        for p in trial:
+            if p.key == "stack":
+                p.kind = "upstream"
+        return trial
 
     def judge_tests(self, failed, own, owner, tree, target) -> list[Problem]:
         if not failed:
@@ -476,44 +491,46 @@ class Engine:
         return data.compare(old, new, c.copy_exclude, c.ignore_tables, c.guard_files)
 
     # -- rehearsal ------------------------------------------------------------
-    def normal_changes(self, again: bool = False) -> dict[str, int]:
+    def normal_changes(self, again: bool = False, stay: float = 0) -> dict[str, int]:
         """What the version running today changes by itself on a copy.
 
         Carried from release to release; measured afresh to confirm an alarm, at most once a night.
         """
         cur = self.state["current"]
         with self.control_lock:
-            if "normal" not in cur or (again and not self.measured):
+            if "normal" not in cur or (again and self.measured < stay):
                 before, after = self.checks.copy_data("before"), self.checks.copy_data("control")
-                bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"))
+                bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"), stay)
                 if bad:
                     raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
                 cur["normal"] = {**cur.get("normal", {}), **self.compare(before, after)}
-                self.measured = True
+                self.measured = stay
         return cur["normal"]
 
-    def rehearse_once(self, tree: Tree, slot: str) -> Problem | None:
+    def rehearse_once(self, tree: Tree, slot: str, stay: float = 0) -> Problem | None:
         cfg = self.cfg
         before, after = self.checks.copy_data("before"), self.checks.copy_data(slot)
-        bad = self.checks.service(tree, after, self.checks.port(slot))
+        bad = self.checks.service(tree, after, self.checks.port(slot), stay)
         if bad:
             return bad
         found = self.compare(before, after)
         lost = data.harm(found, self.normal_changes())
         if lost:
-            lost = data.harm(found, self.normal_changes(again=True))
+            lost = data.harm(found, self.normal_changes(again=True, stay=stay))
         if lost:
             text = "\n".join(f"  {k}: {n}" for k, n in list(lost.items())[:40])
             return Problem("data", "Data that existed before is lost or changed after the update:\n" + text,
                            key=next(iter(lost)))
         return None
 
-    def rehearse(self, tree: Tree, target: str, names: list[str], owner) -> list[Problem]:
+    def rehearse(self, tree: Tree, target: str, names: list[str], owner, stay: float = 0) -> list[Problem]:
         cfg = self.cfg
         if not (cfg.data and cfg.rehearse_start):
             return []
-        bad = self.rehearse_once(tree, "after")
+        bad = self.rehearse_once(tree, "after", stay)
         if bad:
+            if stay:        # plain upstream gets as long as it took here, with room to spare
+                self.stay, self.fair = min(stay, 2 * bad.after + 30) if bad.after else stay, None
             self.log("rehearsal_failed", why=bad.kind, detail=bad.text[-1500:])
             alone = self.upstream_fails(target) if self.fair is not False else None
             if alone and self.pure_is_fair():
@@ -524,6 +541,8 @@ class Engine:
             seen = [owner(f) for f in re.findall(r"[\w./-]+\.\w+", bad.text)]
             bad.patch = next((s for s in reversed(seen) if s), names[-1])
             return [bad]
+        if stay:
+            return []
         # can the version we would go back to live with the new data?
         cur = self.state["current"]
         back = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), cfg.state / "rehearsal" / "after",
@@ -542,13 +561,14 @@ class Engine:
 
     def upstream_fails(self, commit: str) -> Problem | None:
         """Does untouched upstream at `commit` fail the rehearsal? Asked once per commit and night."""
-        if commit not in self.alone:
+        asked = (commit, self.stay)
+        if asked not in self.alone:
             tree = self.pure_tree(commit)
-            self.alone[commit] = self.rehearse_once(tree, "pure") if tree.setup.ok else Problem("setup", tree.setup.tail())
-            if self.alone[commit]:
-                self.log("upstream_fails", commit=commit[:12], kind=self.alone[commit].kind,
-                         detail=self.alone[commit].text[-1500:])
-        return self.alone[commit]
+            self.alone[asked] = self.rehearse_once(tree, "pure", self.stay) if tree.setup.ok else Problem("setup", tree.setup.tail())
+            if self.alone[asked]:
+                self.log("upstream_fails", commit=commit[:12], kind=self.alone[asked].kind,
+                         detail=self.alone[asked].text[-1500:])
+        return self.alone[asked]
 
     # -- the newest version that works -------------------------------------------
     def fall_back(self, steps: list[str], why: GiveUp) -> tuple[Tree, str]:
@@ -678,11 +698,15 @@ class Engine:
             self.undo()
         if not self.cfg.probe or self.healthy(self.cfg.start_timeout):
             return ("undone" if reason.startswith("undone") else outcome), reason
-        self.log("restarting")
-        self.service_cmd("stop")
-        self.service_cmd("start")
-        if self.healthy(self.cfg.start_timeout):
-            return outcome, reason
+        cur = self.state["current"]
+        if "previous" not in self.state or time.time() - cur.get("restarted", 0) > 86400:   # a second time means it's the version
+            self.log("restarting")
+            cur["restarted"] = time.time()
+            self.save()
+            self.service_cmd("stop")
+            self.service_cmd("start")
+            if self.healthy(self.cfg.start_timeout):
+                return outcome, reason
         if self.go_to_previous():
             return "undone", "the running version stopped working; went back one version"
         return "asked", "the service does not come up on any known version"
@@ -693,7 +717,7 @@ class Engine:
             return False
         cur = self.state["current"]
         snap = self.cfg.state / "snapshots" / cur["night"]
-        self.state["current"] = prev
+        self.state["current"], self.state["left"] = prev, cur["base"]
         # data the old version can read stays: a restore would undo what the owner changed since the switch
         restore = snap.exists() and not cur.get("keeps_new_data")
         self.state["switching"] = {"to": cur["release"], "snapshot": str(snap), "stage": "new" if restore else "",
@@ -702,20 +726,42 @@ class Engine:
         return self.healthy(self.cfg.start_timeout)
 
     def watch(self, seconds: float, every: float = 60, strikes: int = 3) -> str:
-        """After a switch: probe for a while, go back by itself after several misses in a row."""
-        end, missed = time.time() + seconds, 0
+        """After a switch: probe for a while. Several misses in a row: restart once, and if that does not last, go back."""
+        end, missed, said = time.time() + seconds, 0, "healthy"
         while time.time() < end:
             missed = 0 if self.healthy(30) else missed + 1
             if missed:
                 self.log("missed", in_a_row=missed)
             if missed >= strikes:
                 with lock(self.cfg.state / "lock"):
-                    outcome, reason = self.make_sure_it_runs("restarted", "restart helped")
+                    said, reason = self.make_sure_it_runs("restarted", "restart helped")
+                    if said == "undone":
+                        said = self.watch_undid(reason)
                     self.save()
-                self.log("watch_acted", outcome=outcome, reason=reason)
-                return outcome
-            time.sleep(min(every, max(0, end - time.time())))
-        return "healthy"
+                self.log("watch_acted", outcome=said, reason=reason)
+                if said != "restarted":
+                    return said
+                missed, end = 0, max(end, time.time() + min(seconds, 900))      # a restart is no proof
+            time.sleep(min(5 if missed else every, max(0, end - time.time())))
+        if said == "healthy":
+            with lock(self.cfg.state / "lock"):
+                self.state["deaths"] = 0
+                self.save()
+        return said
+
+    def watch_undid(self, reason: str) -> str:
+        """Correct the night's report. The same ending night after night needs a person."""
+        self.state["deaths"] = self.state.get("deaths", 0) + 1
+        self.state["held"] = max(1, self.state.get("held", 0))
+        said = "asked" if self.state["deaths"] >= self.cfg.ask_after_nights else "undone"
+        path = self.cfg.state / "nights" / f"{self.night}.json"
+        report = read_json(path)
+        if report:
+            cur = self.state["current"]
+            asked = [f"{self.state['deaths']} updates in a row stopped working after the switch"] if said == "asked" else []
+            report.update(outcome=said, reason=reason, base=cur["base"], commit=cur["commit"], asked=report["asked"] + asked)
+            write_json(path, report)
+        return said
 
     def tidy(self) -> None:
         keep = {self.state["current"]["release"], self.state.get("previous", {}).get("release")}

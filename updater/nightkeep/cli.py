@@ -41,7 +41,9 @@ def main(argv=None) -> int:
             r = Engine(cfg, a.night).run_night()
             return 2 if r["outcome"] == "asked" else 75 if r["try_again"] else 0    # 75: worth another try in an hour
         elif a.cmd == "watch":
-            print(Engine(cfg, a.night).watch(a.seconds))
+            said = Engine(cfg, a.night).watch(a.seconds)
+            print(said)
+            return 2 if said == "asked" else 0
         elif a.cmd == "back":
             with lock(cfg.state / "lock"):
                 e = Engine(cfg, a.night)
