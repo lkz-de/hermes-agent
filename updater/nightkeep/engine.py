@@ -5,7 +5,7 @@ import os
 import shutil
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import data, resolver
@@ -43,6 +43,7 @@ class Engine:
         self.notes: list[str] = []
         self.told: set[tuple[str, str]] = set()
         self.refused = ""                               # the model did not even start: a limit, an outage, a login
+        self.doubtful: set[str] = set()                 # patches that broke a promise tonight: look there first
         self.pure: Tree | None = None
         self.alone: dict[tuple, Problem | None] = {}      # upstream commit and stay -> what is wrong with it by itself
         self.fair: bool | None = None                   # does plain upstream do the job at today's base?
@@ -103,6 +104,11 @@ class Engine:
         for p in src.iterdir():
             if p.is_dir() and (fresh or not (dst / p.name).exists()):
                 shutil.copytree(p, dst / p.name, dirs_exist_ok=True)
+            elif p.is_dir():                            # tests written since, for a change that had some already
+                for f in p.rglob("*"):
+                    if f.is_file() and not (dst / p.name / f.relative_to(p)).exists():
+                        (dst / p.name / f.relative_to(p)).parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, dst / p.name / f.relative_to(p))
             elif p.is_file():
                 shutil.copy2(p, dst / p.name)
 
@@ -129,6 +135,70 @@ class Engine:
             idle = self.without_patch_passes(tree, cur["base"], name, self.repo.patch_files(commit))
             out.append((not idle, f"{name}: its tests " + ("also pass without it, so they prove nothing" if idle else "fail without it, as they should")))
         return out
+
+    def promises(self, only: list[str] = (), usd: float = 2.0) -> list[tuple[bool, str]]:
+        """Have the missing tests written, one per promise in a patch's description. Only tests that pass on today's
+        version, three times in a row, are kept. They go into the owner's duty folder, to be read and corrected."""
+        cfg, cur, out = self.cfg, self.state["current"], []
+        if not cfg.duty_dir or not cfg.duty_test or not cfg.resolver:
+            raise Stop("this needs duty_dir, duty_test and a resolver in the settings")
+        stack = dict(self.repo.stack(cur["base"], cur["commit"]))
+        if set(only) - set(stack):
+            raise Stop("no such change: " + ", ".join(sorted(set(only) - set(stack))))
+        tree = Tree(cfg.state / "promises", cur["commit"])
+        self.repo.worktree(tree.path, tree.commit)
+        try:
+            if not self.checks.prepare(tree).ok:
+                raise Stop("dependencies do not install: " + tree.setup.tail())
+            for name in only or stack:
+                out.append(self.write_promises(tree, name, stack[name], usd))
+        finally:
+            self.repo.remove(tree.path)
+        return out
+
+    def write_promises(self, tree: Tree, name: str, commit: str, usd: float) -> tuple[bool, str]:
+        cfg, folder, said, new = self.cfg, f".nk/duty/{name}", "", {}
+        for go in range(2):
+            self.repo.git("checkout", "-q", "--force", tree.commit, cwd=tree.path)
+            self.repo.git("clean", "-qfd", cwd=tree.path)
+            shutil.rmtree(tree.path / ".nk", ignore_errors=True)
+            if cfg.duty_dir.is_dir():
+                shutil.copytree(cfg.duty_dir, tree.path / ".nk" / "duty")
+            here = tree.path / folder
+            here.mkdir(parents=True, exist_ok=True)
+            have = sorted(str(p.relative_to(here)) for p in here.rglob("*") if p.is_file())
+            for rel, text in new.items():       # its own first try, to be corrected
+                (here / rel).write_bytes(text)
+            self.give_tools(tree.path)
+            r, cost, summary = resolver.call(cfg, tree.path, resolver.promises_task(
+                self.repo, name, commit, folder, have, said), cfg.resolver_timeout, usd)
+            self.spend += cost
+            self.log("promises", patch=name, ok=r.ok, usd=round(cost, 4), summary=summary[:600])
+            new = {str(p.relative_to(here)): p.read_bytes() for p in here.rglob("*")
+                   if p.is_file() and str(p.relative_to(here)) not in have and "promises" in p.name and p.suffix != ".pyc"}
+            if not new:
+                return r.ok, f"{name}: no new tests. {summary}"
+            # judge them in a clean checkout, next to the tests that were there before
+            self.repo.git("checkout", "-q", "--force", tree.commit, cwd=tree.path)
+            self.repo.git("clean", "-qfd", cwd=tree.path)
+            shutil.rmtree(tree.path / ".nk", ignore_errors=True)
+            if cfg.duty_dir.is_dir():
+                shutil.copytree(cfg.duty_dir, tree.path / ".nk" / "duty")
+            for rel, text in new.items():
+                (here / rel).parent.mkdir(parents=True, exist_ok=True)
+                (here / rel).write_bytes(text)
+            files = [f"{folder}/{rel}" for rel in new]
+            for _ in range(3):
+                t = self.checks.command(cfg.duty_test, tree, timeout=cfg.test_timeout, NK_TESTS=" ".join(files))
+                if not t.ok:
+                    said = t.out
+                    break
+            else:
+                for rel, text in new.items():
+                    (cfg.duty_dir / name / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (cfg.duty_dir / name / rel).write_bytes(text)
+                return True, f"{name}: added {', '.join(new)}. {summary}"
+        return False, f"{name}: the tests it wrote do not pass on today's version, so none was kept\n{said[-1500:]}"
 
     # -- the night -----------------------------------------------------------
     def run_night(self) -> dict:
@@ -361,7 +431,13 @@ class Engine:
                                     for n in names}
         suite = sorted({f for n in names for f in files[n] if c.is_test(f)} | set(self.cfg.critical_tests))
         duty = tree.path / ".nk" / "duty"
-        duties = [f".nk/duty/{n}" for n in names if (duty / n).is_dir()] if self.cfg.duty_test else []
+        duties, promises = [], {}
+        for n in names if self.cfg.duty_test else ():
+            first, later = self.duty_files(duty, n)
+            eager = n in touched or n in self.doubtful
+            duties += first + (later if eager else [])
+            if later and not eager:
+                promises[n] = later
         with ThreadPoolExecutor(4) as pool:
             trial = pool.submit(self.rehearse, tree, target, names, owner)
             lint, tests = pool.submit(c.lint, tree), pool.submit(c.tests, tree, suite)
@@ -418,13 +494,42 @@ class Engine:
                     return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
                                     "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
                 self.notes.append(f"{n}: upstream seems to do this itself now")
-        # 7. everything is fine: now it has to stay fine for a while
+        # 7. everything is fine: now it has to stay fine for a while. Meanwhile, the many slower tests of the promises
+        if not last_look:
+            return []
         stay = min(self.cfg.rehearse_seconds, max(60.0, self.deadline - time.time() - 300))
-        trial = self.rehearse(tree, target, names, owner, stay) if last_look and stay > 0 else []
+        tree.cut.clear()
+        with ThreadPoolExecutor(4) as pool:
+            trial = pool.submit(self.rehearse, tree, target, names, owner, stay) if stay > 0 else None
+            jobs = {n: pool.submit(c.tests, tree, fs, True) for n, fs in promises.items()}
+            for job in as_completed(jobs.values()):
+                if job.result():
+                    tree.cut.set()         # no need to wait for the rest of the trial
+            trial = trial.result() if trial else []
         for p in trial:
             if p.key == "stack":
                 p.kind = "upstream"
-        return trial
+        if any(p.kind == "upstream" for p in trial):
+            return trial
+        for n, job in jobs.items():
+            found += [Problem("duty", text, n, k) for k, text in job.result().items()]
+        self.doubtful |= {p.patch for p in found}
+        if promises:
+            self.log("promises_checked", patches=len(promises), broken=sorted({p.patch for p in found}) or "none")
+        return found + trial
+
+    @staticmethod
+    def duty_files(duty: Path, name: str) -> tuple[list[str], list[str]]:
+        """(what to run first, the tests of the promises). Folders are run whole unless they hold both."""
+        here = duty / name
+        if not here.is_dir():
+            return [], []
+        files = [p for p in here.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        later = [p for p in files if "promises" in p.name]
+        if not later:
+            return [f".nk/duty/{name}"], []
+        first = [p for p in files if p not in later and "test" in p.name]
+        return tuple([f".nk/duty/{name}/{p.relative_to(here)}" for p in sorted(ps)] for ps in (first, later))
 
     def judge_tests(self, failed, own, owner, tree, target) -> list[Problem]:
         if not failed:
@@ -479,7 +584,8 @@ class Engine:
                 return False
             if duty.is_dir():
                 shutil.copytree(tree.path / ".nk" / "duty", pure.path / ".nk" / "duty", dirs_exist_ok=True)
-                if self.checks.tests(pure, [f".nk/duty/{name}"], duty=True):
+                first, later = self.duty_files(tree.path / ".nk" / "duty", name)
+                if self.checks.tests(pure, first or later, duty=True):
                     return False
             return True
         finally:

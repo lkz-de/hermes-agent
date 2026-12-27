@@ -90,6 +90,19 @@ Then take over the existing install. Your own commits on top of upstream become 
 python3 -m nightkeep -c nightkeep.toml adopt /path/to/checkout
 ```
 
+Have a test written for every promise your changes make. This calls the resolver, up to $2 for each change and try:
+
+```bash
+python3 -m nightkeep -c nightkeep.toml promises
+```
+
+A change that adds something also promises what stays as it was ("every other run keeps the general limit"). Upstream can
+break that half without touching yours, and nobody thinks of testing it. So the model goes through each description and
+writes one test per promise into `duty/<change name>/`, in a file with `promises` in its name. A file is kept only if it
+passes three times in a row on the version you run today. It also names promises that do not hold today. **Read the
+tests**: from then on they decide, like those you wrote. At night they run while the finished version is on its long
+trial, so they cost hardly any time.
+
 Test the setup itself:
 
 ```bash

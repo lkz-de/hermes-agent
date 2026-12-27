@@ -44,6 +44,7 @@ class Tree:
     commit: str
     setup: Result | None = None
     cache: dict = field(default_factory=dict)
+    cut: threading.Event = field(default_factory=threading.Event)   # ends a long trial early: something else failed
 
 
 class Checks:
@@ -187,10 +188,11 @@ class Checks:
         """Some faults need time: a timer, a leak, a connection that expires. Ask at growing distances, and at the end."""
         t0, gap = time.time(), 15.0
         while (left := t0 + stay - time.time()) > 0:
-            try:
-                p.wait(min(gap, left))
-            except subprocess.TimeoutExpired:
-                pass
+            until = time.time() + min(gap, left)
+            while time.time() < until and p.poll() is None and not tree.cut.is_set():
+                time.sleep(min(0.5, max(0.01, until - time.time())))
+            if tree.cut.is_set():
+                return None
             gap, said = min(gap * 2, 120), ""
             for _ in range(2):          # a miss must happen twice to count
                 if p.poll() is not None:

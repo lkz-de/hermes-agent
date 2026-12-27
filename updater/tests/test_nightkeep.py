@@ -588,3 +588,58 @@ def test_a_rehearsal_is_never_answered_by_another_program(toy):
         for s in strangers:
             s.kill()
             s.wait()
+
+
+def with_duty(t, tmp_path):
+    (t.root / "duty" / "polite").mkdir(parents=True)
+    (t.root / "duty" / "polite" / "test_old.py").write_text("def test_old():\n    from greet import PREFIX\n    assert 'day' in PREFIX\n")
+    t.config.write_text(t.config.read_text().replace(
+        "[limits]", f"[tests]\nduty_dir = \"{t.root}/duty\"\n"
+        f"duty_test = \"PYTHONPATH=. {sys.executable} -m pytest -q -rfE -p no:cacheprovider $NK_TESTS\"\n[limits]"))
+
+
+def test_promises_are_tested_and_then_guard_the_nights(toy, tmp_path):
+    """The change says the name stays as typed at the end; only the test written for that notices when upstream drops it."""
+    write = ("import sys; sys.stdin.read()\nfrom pathlib import Path\n"
+             "Path('.nk/duty/polite/test_promises.py').write_text('def test_name_last():\\n    from greet import greeting\\n"
+             "    assert greeting(\"ann\").upper().endswith(\"ANN\")\\n')\n"
+             "Path('greet.py').write_text('broken')\n")      # whatever else it touches is thrown away
+    t = toy(resolver(tmp_path, write))
+    with_duty(t, tmp_path)
+    r = t.nk("promises", "polite")
+    assert r.returncode == 0 and "added test_promises.py" in r.stdout, r.stdout + r.stderr
+    assert sorted(p.name for p in (t.root / "duty" / "polite").glob("*.py")) == ["test_old.py", "test_promises.py"]
+    works(t)
+    was = t.night("n0")["base"]
+    t.edit("trailing words", "greet.py", 'PREFIX + " " + name', 'PREFIX + " " + name + ", welcome"')
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("held", was), r
+    works(t)
+
+
+def test_a_broken_promise_ends_the_long_trial_and_the_best_version_below_is_found(toy, tmp_path):
+    """The slower tests run while the finished version is on trial. Once one fails, waiting on makes no sense, and
+    the search for the newest good version has to look at that promise too."""
+    t = toy(stay=60)
+    with_duty(t, tmp_path)
+    (t.root / "duty" / "polite" / "test_promises.py").write_text(
+        "def test_name_last():\n    from greet import greeting\n    assert greeting('ann').upper().endswith('ANN')\n")
+    t.commit("good 1", {"a": "1"})
+    good = t.commit("good 2", {"a": "2"})
+    t.edit("trailing words", "greet.py", 'PREFIX + " " + name', 'PREFIX + " " + name + ", welcome"')
+    t.commit("later", {"a": "3"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    assert [e["seconds"] for e in r["events"] if e["event"] == "kept_working"] == [pytest.approx(60, abs=6)]
+    assert r["seconds"] < 110
+    works(t)
+
+
+def test_a_promise_test_that_fails_today_is_not_kept(toy, tmp_path):
+    write = ("import sys; sys.stdin.read()\nopen('.nk/duty/polite/test_promises.py','w')"
+             ".write('def test_wrong():\\n    assert False\\n')\n")
+    t = toy(resolver(tmp_path, write))
+    with_duty(t, tmp_path)
+    r = t.nk("promises", "polite")
+    assert r.returncode == 1 and "none was kept" in r.stdout, r.stdout + r.stderr
+    assert [p.name for p in (t.root / "duty" / "polite").glob("*.py")] == ["test_old.py"]
