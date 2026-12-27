@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from pathlib import Path
 
 from .util import Result, Stop, run
@@ -36,6 +37,32 @@ class Repo:
             self.path.mkdir(parents=True, exist_ok=True)
             run(["git", "init", "-q", "--bare", str(self.path)])
 
+    def unlock(self) -> list[str]:
+        """Clear what a killed git left behind. Only call this while holding the updater's own lock."""
+        left = [p for p in self.path.rglob("*.lock") if p.is_file()] + list(self.path.glob("worktrees/*/locked"))
+        if not left:
+            return []
+        for _ in range(60):
+            if not self.busy():
+                break
+            time.sleep(1)
+        else:
+            raise Stop("another git is still working in the updater's folder")
+        for p in left:
+            p.unlink(missing_ok=True)
+        return [str(p.relative_to(self.path)) for p in left]
+
+    def busy(self) -> bool:
+        """Does a git of an earlier, killed run still work here? (Linux; elsewhere: no)"""
+        home = str(self.path.parent.resolve()) + "/"
+        for p in Path("/proc").glob("[0-9]*"):
+            try:
+                if (p / "comm").read_text().startswith("git") and (str((p / "cwd").resolve()) + "/").startswith(home):
+                    return True
+            except OSError:
+                pass
+        return False
+
     def fetch(self, url: str, branch: str) -> str:
         self.git("fetch", "-q", "--no-tags", url, f"+refs/heads/{branch}:refs/nightkeep/upstream")
         return self.sha("refs/nightkeep/upstream")
@@ -45,7 +72,7 @@ class Repo:
 
     def worktree(self, path: Path, commit: str) -> None:
         self.remove(path)
-        self.git("worktree", "add", "-q", "--detach", "--force", str(path), commit)
+        self.git("worktree", "add", "-q", "--detach", "--force", "--force", str(path), commit)
 
     def remove(self, path: Path) -> None:
         if path.exists():

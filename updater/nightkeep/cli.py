@@ -38,7 +38,8 @@ def main(argv=None) -> int:
             print("\n".join(("ok    " if ok else "FAIL  ") + text for ok, text in found))
             return 0 if all(ok for ok, _ in found) else 1
         elif a.cmd == "run":
-            return 0 if Engine(cfg, a.night).run_night()["outcome"] != "asked" else 2
+            r = Engine(cfg, a.night).run_night()
+            return 2 if r["outcome"] == "asked" else 75 if r["try_again"] else 0    # 75: worth another try in an hour
         elif a.cmd == "watch":
             print(Engine(cfg, a.night).watch(a.seconds))
         elif a.cmd == "back":

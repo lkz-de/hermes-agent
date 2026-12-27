@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from pathlib import Path
 from . import data
 from .config import Config
 from .repo import Repo
-from .util import Result, kill_group, run, sweep
+from .util import Result, Stop, kill_group, run, sweep
 
 
 # def x, class X, func x, export async function x, exports.x =, module.exports.x =
@@ -150,6 +151,8 @@ class Checks:
     def service(self, tree: Tree, folder: Path, port: int) -> Problem | None:
         """Start the release on `folder`, ask it to do its job, stop it."""
         cfg = self.cfg
+        if listening(port):
+            raise Stop(f"another program uses port {port}, so a rehearsal would talk to the wrong one; free it or set `port`")
         env = cfg.env(NK_RELEASE=tree.path, NK_DATA=folder, NK_PORT=port)
         logfile = folder.with_name(folder.name + ".log")
         with open(logfile, "wb") as out:
@@ -162,7 +165,7 @@ class Checks:
                     text = logfile.read_text(errors="replace")[-6000:]
                     return Problem("start", f"The service exited with code {p.returncode} at start:\n{text}")
                 r = run(cfg.rehearse_probe, cwd=tree.path, env=env, timeout=max(5, end - time.time()))
-                if r.ok:
+                if r.ok and p.poll() is None:
                     self.log("rehearsed", version=tree.commit[:12], seconds=round(time.time() - t0, 1))
                     return None
                 time.sleep(1)
@@ -204,6 +207,16 @@ class Checks:
         """Each rehearsal slot has its own block of ports."""
         slots = ("before", "after", "control", "pure")
         return self.cfg.port + 10 * (slots.index(name) if name in slots else len(slots))
+
+
+def listening(port: int) -> bool:
+    for host in ("127.0.0.1", "::1"):
+        try:
+            socket.create_connection((host, port), timeout=1).close()
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def excerpt(text: str, key: str, limit: int = 5000) -> str:

@@ -11,7 +11,7 @@ from pathlib import Path
 from . import data, resolver
 from .config import Config
 from .repo import TRAILER, Repo
-from .util import Journal, Stop, lock, read_json, run, write_json
+from .util import Journal, Stop, lock, read_json, run, sweep, write_json
 from .verify import Checks, Problem, Tree
 
 
@@ -42,6 +42,7 @@ class Engine:
         self.patches: dict[str, str] = {}
         self.notes: list[str] = []
         self.told: set[tuple[str, str]] = set()
+        self.refused = ""                               # the model did not even start: a limit, an outage, a login
         self.pure: Tree | None = None
         self.alone: dict[str, Problem | None] = {}      # upstream commit -> what is wrong with it by itself
         self.fair: bool | None = None                   # does plain upstream do the job at today's base?
@@ -146,15 +147,17 @@ class Engine:
                 reason = f"internal error: {type(e).__name__}: {e}"
                 self.log("internal_error", error=reason)
             outcome, reason = self.make_sure_it_runs(outcome, reason)
-            self.state["held"] = 0 if outcome in ("advanced", "current") else self.state.get("held", 0) + 1
-            stuck = self.state["stuck"] = 0 if not self.state["held"] else self.state.get("stuck", 0) + (not waiting)
+            again = self.state.get("counted") == self.night     # a second try the same night is not another night
+            self.state["counted"] = self.night
+            self.state["held"] = 0 if outcome in ("advanced", "current") else max(1, self.state.get("held", 0) + (not again))
+            stuck = self.state["stuck"] = 0 if not self.state["held"] else self.state.get("stuck", 0) + (not waiting and not again)
             if stuck >= self.cfg.ask_after_nights or self.state["held"] >= self.cfg.ask_after_waiting:
                 asked.append(f"{self.state['held']} nights without an update: {reason}")
                 outcome = "asked"
             cur = self.state["current"]
             report = {"night": self.night, "outcome": outcome, "reason": reason, "base": cur["base"],
                       "commit": cur["commit"], "patches": {n: self.patches.get(n, "kept") for n in self.state["original"]},
-                      "asked": asked, "notes": self.notes, "spend_usd": round(self.spend, 4),
+                      "asked": asked, "notes": self.notes, "try_again": self.refused, "spend_usd": round(self.spend, 4),
                       "seconds": round(time.time() - t0, 1), "events": self.log.events}
             self.save()
             write_json(self.cfg.state / "nights" / f"{self.night}.json", report)
@@ -286,6 +289,8 @@ class Engine:
         self.log("resolver", patch=name, why=what, ok=r.ok, seconds=round(r.seconds), usd=round(cost, 3), summary=summary)
         if self.repo.sha("HEAD", path) != head:
             self.repo.git("reset", "-q", "--soft", head, cwd=path)
+        if not r.ok and not r.timed_out and not cost and r.seconds < 60:
+            self.refused = r.tail(200).strip()
         if not r.ok:
             raise GiveUp(f"{name}: the resolver failed ({'time' if r.timed_out else r.tail(200)})")
         self.notes.append(f"{name}: {summary}")
@@ -659,7 +664,11 @@ class Engine:
         self.log("undone", back_to=cur["base"][:12])
 
     def recover(self) -> None:
-        """A crash or power cut in the middle of a switch: go back first."""
+        """A crash or power cut: clear git's leftovers, and in the middle of a switch go back first."""
+        sweep(self.cfg.state / "rehearsal")     # a rehearsal that outlived its run would hold the port
+        left = self.repo.unlock()
+        if left:
+            self.log("unlocked", left_by_a_killed_run=left)
         if "switching" in self.state:
             self.log("recovering", stage=self.state["switching"]["stage"])
             self.undo()

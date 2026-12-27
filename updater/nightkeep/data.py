@@ -105,6 +105,9 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
             if t not in after:
                 found[f"{t}: table gone"] = rows
                 continue
+            if any(fnmatch.fnmatch(t.lower(), i) for i in LEDGERS):
+                found.update(_ledger_back(c, t))
+                continue
             cols, key = _columns(c, "old", t)
             now, _ = _columns(c, "main", t)
             common = [x for x in cols if x in now]
@@ -136,6 +139,20 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
     except sqlite3.Error as e:
         found[f"database: unreadable ({e})"] = 1
     return found
+
+
+def _ledger_back(c, t: str) -> dict[str, int]:
+    """A migration moves its own ledger forward: other rows and higher numbers are its job. Emptied or lower is not."""
+    if not c.execute(f"select count(*) from main.{_q(t)}").fetchone()[0]:
+        return {f"{t}: lost": c.execute(f"select count(*) from old.{_q(t)}").fetchone()[0]}
+    now, _ = _columns(c, "main", t)
+    for x in _columns(c, "old", t)[0]:
+        if "version" in x.lower() and x in now:
+            was, is_ = (c.execute(f"select max({_q(x)}) from {s}.{_q(t)} where typeof({_q(x)}) in ('integer', 'real')")
+                        .fetchone()[0] for s in ("old", "main"))
+            if was is not None and is_ is not None and is_ < was:
+                return {f"{t}.{x}: went back": 1}
+    return {}
 
 
 def _paths(value, at="") -> dict[str, str]:

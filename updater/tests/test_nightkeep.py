@@ -1,6 +1,7 @@
 """Whole nights on a toy project: real git, real processes, a real SQLite file."""
 import json
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -421,3 +422,122 @@ def test_a_resolver_that_is_cut_off_counts_as_its_whole_allowance(tmp_path):
     with pytest.raises(GiveUp, match="budget is used up"):
         n.ask_model(tmp_path, "p", "task", "conflict")
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("table, new, found", [
+    ("schema_version (version integer)", "update schema_version set version = 34", False),
+    ("schema_version (version integer)", "update schema_version set version = 32", True),
+    ("schema_version (version integer)", "delete from schema_version", True),
+    ("schema_version (version integer)", "drop table schema_version", True),
+    ("alembic_version (version text primary key)", "update alembic_version set version = 'ab12'", False),
+    ("app_versions (version integer)", "update app_versions set version = 34", True),      # not a known ledger
+])
+def test_a_migration_may_move_its_own_ledger_forward(tmp_path, table, new, found):
+    from nightkeep.data import compare_db
+    for name, more in (("old", ""), ("new", new)):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript(f"create table {table}; insert into {table.split()[0]} values (33);"
+                         f"create table notes (id integer primary key, body); insert into notes values (1, 'a'); {more}")
+        db.close()
+    assert bool(compare_db(tmp_path / "old", tmp_path / "new", [])) == found
+
+
+def test_a_schema_bump_goes_live(toy):
+    """The updater once refused every version after a normal migration."""
+    t = toy()
+    db = sqlite3.connect(t.root / "data" / "app.db")
+    db.executescript("create table schema_version (version integer); insert into schema_version values (33)")
+    db.close()
+    tip = t.edit("migrate", "app.py", "import json,", "import sqlite3 as sq, sys as sy\n"
+                 "_c = sq.connect(sy.argv[1] + '/app.db'); _c.execute('update schema_version set version = 34'); _c.commit()\n"
+                 "import json,")
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
+
+
+def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):
+    t = toy()
+    t.commit("one", {"a": "1"})
+    t.night("n1")
+    tip = t.commit("two", {"a": "2"})
+    repo = t.root / "state" / "repo.git"
+    for name in ("config.lock", "packed-refs.lock", "refs/nightkeep/upstream.lock", "HEAD.lock"):
+        (repo / name).write_text("")
+    for w in (repo / "worktrees").iterdir():
+        (w / "index.lock").write_text("")
+        (w / "locked").write_text("initializing")
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
+
+
+@pytest.mark.parametrize("seconds", [0.3, 0.6, 1, 1.6, 2.5, 4])
+def test_killed_at_any_moment_of_a_night(toy, seconds):
+    """Everything dies at once, as in a power cut; the service comes back by itself, the updater with its next night."""
+    import signal
+    import subprocess
+    import time
+    t = toy()
+    tip = t.commit("next", {"a": "1"})
+    p = subprocess.Popen([sys.executable, "-m", "nightkeep", "-c", str(t.config), "--night", "n1", "run"],
+                         cwd=Path(__file__).resolve().parent.parent, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(seconds)
+    for d in Path("/proc").glob("[0-9]*"):              # children sit in their own groups
+        try:
+            if str(t.root).encode() in (d / "environ").read_bytes() or \
+                    str((d / "cwd").resolve()).startswith(str(t.root / "state")):
+                os.kill(int(d.name), signal.SIGKILL)
+        except OSError:
+            pass
+    p.kill()
+    p.wait()
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) in (("advanced", tip), ("current", tip)), r
+    works(t)
+
+
+def test_a_model_that_refuses_to_start_is_tried_again_the_same_night(toy, tmp_path):
+    """A usage limit is no verdict on the patch: code 75 asks for another try, and the night counts once."""
+    flag = tmp_path / "limit"
+    flag.write_text("")
+    fix = f"import os,sys,re; sys.stdin.read()\nif os.path.exists({str(flag)!r}): sys.exit('usage limit')\n" \
+          "s=open('greet.py').read(); s=re.sub(r'<{7}.*?>{7}[^\\n]*\\n','PREFIX = \"good day\"  # new\\n',s,flags=re.S); " \
+          "open('greet.py','w').write(s)"
+    t = toy(resolver(tmp_path, fix))
+    tip = t.edit("touch same line", "greet.py", 'PREFIX = "hello"', 'PREFIX = "hello"  # new')
+    assert [t.nk("--night", "n1", "run").returncode for _ in range(4)] == [75] * 4
+    assert json.loads((t.root / "state" / "state.json").read_text())["held"] == 1
+    flag.unlink()
+    assert t.nk("--night", "n1", "run").returncode == 0
+    assert json.loads((t.root / "state" / "nights" / "n1.json").read_text())["base"] == tip
+    works(t)
+
+
+def test_a_rehearsal_is_never_answered_by_another_program(toy):
+    """A healthy stranger on the rehearsal port must not make a broken version look good."""
+    import socket
+    import subprocess
+    import time
+    t = toy()
+    was = t.night("n0")["base"]
+    port = int(re.search(r"^port = (\d+)", t.config.read_text(), re.M).group(1))
+    ports = [port + 10 * i for i in range(5)]
+    strangers = [subprocess.Popen([sys.executable, str(t.root / "app" / "app.py"), str(t.root / "data"), str(p)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for p in ports]
+    try:
+        for p in ports:
+            for _ in range(50):
+                try:
+                    socket.create_connection(("127.0.0.1", p), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        t.edit("import error", "app.py", "import json,", "import nosuchmodule, json,")
+        r = t.night("n1")
+        assert r["base"] == was and "another program uses port" in r["reason"], r
+        works(t)
+    finally:
+        for s in strangers:
+            s.kill()
+            s.wait()

@@ -117,9 +117,14 @@ and `watch` keeps probing after a switch and goes back if the service stops work
 Description=Nightkeep: one night
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=20h
+StartLimitBurst=6
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=1h
 User=me
 WorkingDirectory=/opt/nightkeep/updater
 Environment=PATH=/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin
@@ -152,6 +157,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now nightkeep.timer
 - `PATH` has to find what your commands use, such as `git`, `uv`, `node` and `claude`.
 - `run` ends with code 2 when it needs you, so the unit shows as failed; add `OnFailure=` to be told. `watch` is
   skipped then. A night that is held or undone ends with code 0.
+- `run` ends with code 75 when the model refused to start (a usage limit, an outage). The unit then tries again an hour
+  later, at most six times a night, and `watch` follows once a try ends well. It counts as one night. Needs systemd 244
+  or newer.
 - `Persistent=true` makes up for a night on which the machine was off.
 
 ## Limits
