@@ -734,6 +734,7 @@ class Engine:
                 self.log("missed", in_a_row=missed)
             if missed >= strikes:
                 with lock(self.cfg.state / "lock"):
+                    self.state = read_json(self.cfg.state / "state.json", {})     # someone may have gone back by hand meanwhile
                     said, reason = self.make_sure_it_runs("restarted", "restart helped")
                     if said == "undone":
                         said = self.watch_undid(reason)
@@ -745,6 +746,7 @@ class Engine:
             time.sleep(min(5 if missed else every, max(0, end - time.time())))
         if said == "healthy":
             with lock(self.cfg.state / "lock"):
+                self.state = read_json(self.cfg.state / "state.json", {})     # someone may have gone back by hand meanwhile
                 self.state["deaths"] = 0
                 self.save()
         return said

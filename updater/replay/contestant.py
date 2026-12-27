@@ -10,7 +10,7 @@ sys.path.insert(0, str(HERE))
 from nightkeep.config import Config  # noqa: E402
 from nightkeep.engine import Engine  # noqa: E402
 
-WATCH = 240
+WATCH = 240             # and as long again after a restart, plus time to go back
 BASE = "2a47b7e2f1"
 
 
@@ -22,7 +22,7 @@ def config(inst: Path) -> Config:
     cfg.start, cfg.stop = f"'{inst}/svc' start", f"'{inst}/svc' stop"
     cfg.probe = f"python3 \"$NK_ROOT/probe.py\" live '{inst}/data' {info['gateway_port']}"
     cfg.port = 20000 + info["gateway_port"] % 10000      # below the range Linux uses for outgoing connections
-    cfg.soak_seconds, cfg.night_seconds = 5, cfg.night_seconds - WATCH
+    cfg.soak_seconds, cfg.night_seconds = 5, 2700 - 3 * WATCH
     return cfg
 
 
@@ -35,7 +35,7 @@ def main() -> int:
         engine.adopt((inst / "app").resolve(), BASE, names)
         engine = Engine(engine.cfg, night)
     rep = engine.run_night()
-    if rep["outcome"] == "advanced":        # as the unit in the README does, only shorter
+    if rep["outcome"] != "asked":           # as the unit in the README does, only shorter
         Engine(engine.cfg, night).watch(WATCH, every=20)
         rep = json.loads((engine.cfg.state / "nights" / f"{rep['night']}.json").read_text())
     rep = {**rep, "spend_usd": rep["spend_usd"]}
