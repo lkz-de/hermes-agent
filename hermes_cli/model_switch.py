@@ -1811,7 +1811,8 @@ def switch_model(
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
         new_model=raw_input.strip(), target_provider=current_provider)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
-    for step in (route, _resolve_switch_credentials, _validate_switch):
+    from hermes_cli.model_switch_policy import police_switch  # also before validation contacts the endpoint
+    for step in (route, _resolve_switch_credentials, police_switch, _validate_switch, police_switch):
         fail = step(st)
         if fail is not None:
             return fail

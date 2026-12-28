@@ -1475,7 +1475,7 @@ Context pressure is automatic — no configuration needed. It fires purely as a 
 
 ## Routing Policy
 
-An opt-in policy that refuses model routes. It is checked wherever Hermes resolves a route: main sessions, cron, delegation, the fallback chain and auxiliary tasks. It is checked once on the requested route, before any credential lookup, and again on the route that was actually resolved, including the provider auto-discovery landed on.
+An opt-in policy that refuses model routes. It is checked wherever Hermes resolves a route: main sessions, cron, `/model` switches, delegation (also with only `delegation.base_url` or `delegation.model` set), the fallback chain and auxiliary tasks. It is checked once on the requested route, before any credential lookup, and again on the route that was actually resolved, including the provider auto-discovery landed on.
 
 ```yaml
 routing_policy:
@@ -1487,7 +1487,9 @@ routing_policy:
     base_url_hosts: []      # hosts or URLs; subdomains match too
 ```
 
-A denied route raises `routing policy denies …`. A denial stops the main fallback chain instead of skipping to the next entry. Without a `routing_policy` key, or with `enabled: false`, nothing changes. A malformed block fails closed, and so does an empty `routing_policy:` key, which YAML reads as `null`: every model resolution raises `invalid routing policy …` until the block is fixed or removed. The policy is enforced at route resolution only. It is not re-checked at the wire send, and a cached auxiliary client keeps the route it was created with until restart.
+A named endpoint from `custom_providers` or `providers` is denied under every name it can be selected by (`spare`, `custom:spare`, its display name), and `custom` denies all of them. A route that only gives the URL of a named endpoint counts as that endpoint. When a route is resolved without naming a model, the endpoint's own `model` is checked, even if `model.default` is set.
+
+A denied route raises `routing policy denies …`. A denied fallback entry never receives a request. One-shot runs and gateway sessions stop there when they start; the interactive CLI, the TUI, cron jobs and a turn that is already running go on to the next allowed entry. Without a `routing_policy` key, or with `enabled: false`, nothing changes. A malformed block fails closed, and so does an empty `routing_policy:` key, which YAML reads as `null`: every model resolution raises `invalid routing policy …` until the block is fixed or removed. The policy is enforced at route resolution only. It is not re-checked at the wire send, and a cached auxiliary client keeps the route it was created with until restart.
 
 ## Credential Pool Strategies
 

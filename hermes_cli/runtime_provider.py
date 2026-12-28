@@ -1058,6 +1058,39 @@ def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url
                                             explicit_base_url=explicit_base_url), requested_provider)
 
 
+def _police_requested_runtime(requested_provider: str, explicit_base_url: Optional[str],
+                              target_model: Optional[str]) -> Callable[[dict[str, Any]], None]:
+    """``routing_policy`` on a requested route, before any credential lookup. Returns the check of the runtime it
+    resolves to; without a target model that judges the named entry's own model, which callers prefer to
+    ``model.default`` (``_resolve_session_agent_runtime``)."""
+    from hermes_cli.routing_policy import check_requested_route, check_resolved_route, check_route, current_routing_policy
+    policy = current_routing_policy()
+    model = str(target_model or _get_model_config().get("default") or "")
+    check_requested_route(policy, requested_provider=requested_provider, model=model)
+    # model.base_url only counts when it belongs to the requested provider (same rule the rungs use).
+    check_route(policy, provider=requested_provider, model=model,
+                base_url=str(explicit_base_url or _config_base_url_for_provider(_get_model_config(), requested_provider)))
+
+    def check_runtime(runtime: dict[str, Any]) -> None:
+        check_resolved_route(policy, requested=requested_provider, provider=str(runtime.get("provider") or ""),
+                             model=str(target_model or runtime.get("model") or model), base_url=str(runtime.get("base_url") or ""))
+    return check_runtime
+
+
+def resolve_named_custom_route(*, requested: Optional[str], explicit_api_key: Optional[str], explicit_base_url: Optional[str],
+                               target_model: Optional[str], config: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The named-custom rung alone, for a caller that asks it before the whole ladder: same ``routing_policy``
+    checks as ``resolve_runtime_provider``. None when *requested* names no configured endpoint."""
+    from hermes_cli import runtime_provider_custom
+    check_runtime = _police_requested_runtime(resolve_requested_provider(requested), explicit_base_url, target_model)
+    runtime = runtime_provider_custom._resolve_named_custom_runtime(
+        requested_provider=requested, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
+        target_model=target_model, config=config)
+    if runtime is not None:
+        check_runtime(runtime)
+    return runtime
+
+
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,
                              explicit_base_url: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
@@ -1079,13 +1112,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     requested_provider = resolve_requested_provider(requested)
     # routing_policy: refuse a denied or implicit route BEFORE any ladder rung inspects credentials
     # or turns an unavailable primary into an unrelated route; the resolved route is checked again below.
-    from hermes_cli.routing_policy import check_requested_route, check_route, current_routing_policy
-    policy = current_routing_policy()
-    requested_model = str(target_model or _get_model_config().get("default") or "")
-    check_requested_route(policy, requested_provider=requested_provider, model=requested_model)
-    # model.base_url only counts when it belongs to the requested provider (same rule the rungs use).
-    check_route(policy, provider=requested_provider, model=requested_model,
-                base_url=str(explicit_base_url or _config_base_url_for_provider(_get_model_config(), requested_provider)))
+    check_runtime = _police_requested_runtime(requested_provider, explicit_base_url, target_model)
     from hermes_cli.left_core_migration import recover_for_provider
     recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
     _raise_if_provider_disabled(requested_provider)
@@ -1098,8 +1125,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
     runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
     _raise_for_credentialless_bare_custom(requested_provider, runtime)
-    check_route(policy, provider=str(runtime.get("provider") or ""), model=requested_model,
-                base_url=str(runtime.get("base_url") or ""))
+    check_runtime(runtime)
     # model.openai_runtime is applied ONCE, after the ladder: every rung (pool, OAuth store,
     # explicit --api-key/--base-url, env key) hardcodes the wire api_mode for openai/openai-codex,
     # so applying the opt-in inside one rung left the others on codex_responses (#115169).

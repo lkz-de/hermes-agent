@@ -110,6 +110,19 @@ def _host_matches(host: str, denied: str) -> bool:
     return host == denied or host.endswith("." + denied)
 
 
+def _provider_denied(provider_id: str, provider: str, base_url: str, denied: tuple[str, ...]) -> bool:
+    """A configured endpoint is denied under every name it can be selected by (``spare``, ``custom:spare``, its
+    display name) and under its class ``custom``, however the route and the policy spell it."""
+    if not denied:
+        return False
+    if provider_id in {normalize_provider(item) for item in denied}:
+        return True
+    from hermes_cli.runtime_provider_custom import custom_route_names
+
+    names = custom_route_names(provider, base_url)
+    return bool(names) and not (names | {"custom"}).isdisjoint(denied)
+
+
 def check_requested_route(policy: Mapping[str, Any] | None, *, requested_provider: str, model: str) -> None:
     """Reject implicit route discovery before the resolver can advance its ladder."""
     effective = validate_routing_policy(policy)
@@ -127,11 +140,25 @@ def check_route(policy: Mapping[str, Any] | None, *, provider: str, model: str, 
     if not effective["enabled"]:
         return
     provider_id = normalize_provider(str(provider or ""))
-    denied_providers = {normalize_provider(item) for item in effective["deny"]["providers"]}
-    if provider_id in denied_providers:
+    if _provider_denied(provider_id, str(provider or ""), str(base_url or ""), effective["deny"]["providers"]):
         raise RoutingPolicyError(f"routing policy denies provider '{provider_id}'", code="denied_provider")
     if any(fnmatchcase(form, pattern) for pattern in effective["deny"]["models"] for form in _model_forms(str(model or ""))):
         raise RoutingPolicyError("routing policy denies the selected model", code="denied_model")
     host = base_url_hostname(str(base_url or "")).lower().rstrip(".")
     if any(_host_matches(host, denied) for denied in effective["deny"]["base_url_hosts"]):
         raise RoutingPolicyError("routing policy denies the selected base-url host", code="denied_base_url")
+
+
+def check_resolved_route(policy: Mapping[str, Any] | None, *, requested: str, provider: str, model: str, base_url: str) -> None:
+    """:func:`check_route` under the name the route was asked for and the provider it resolved to. A named endpoint
+    resolves to the anonymous class ``custom``; its own name decides then, not another entry that shares its URL."""
+    if not validate_routing_policy(policy)["enabled"]:
+        return
+    from hermes_cli.runtime_provider_custom import custom_route_names
+
+    asked = "" if str(requested or "").strip().lower() == "auto" else str(requested or "")
+    names = [asked, provider]
+    if str(provider or "").strip().lower() == "custom" and asked.strip().lower() != "custom" and custom_route_names(asked):
+        names = [asked]
+    for name in dict.fromkeys(names):
+        check_route(policy, provider=name, model=model, base_url=base_url)

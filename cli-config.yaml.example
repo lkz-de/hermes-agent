@@ -85,7 +85,7 @@ plugins:
 #   enabled: true
 #   require_explicit: false  # Require an explicit provider and model (no auto-discovery or silent defaults).
 #   deny:
-#     providers: []          # e.g. ["example-provider"]
+#     providers: []          # e.g. ["example-provider"]; a named custom endpoint by its name
 #     models: []             # glob patterns, e.g. ["vendor/*", "model-family-*"]
 #     base_url_hosts: []     # hosts or absolute URLs, e.g. ["api.example.com"]
 

@@ -473,7 +473,30 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides) -> dict:
         command=pinned_command, args=list(runtime.get("args") or []),
     )
 
+def _refuse_denied_child_route(cfg: dict, creds: dict, parent_agent) -> None:
+    """``routing_policy`` on the route the child will really take: a direct endpoint never passes the runtime
+    resolver, and a model without a provider runs on the parent's route. A pure inherit changes nothing."""
+    if not (creds["model"] or creds["provider"] or creds["base_url"]):
+        return
+    from hermes_cli.routing_policy import RoutingPolicyError, check_resolved_route, current_routing_policy
+    own_route = creds["provider"] or creds["base_url"]
+    parent = {} if own_route else {k: getattr(parent_agent, k, None) for k in ("requested_provider", "provider", "base_url")}
+    try:
+        check_resolved_route(
+            current_routing_policy(), requested=str(cfg.get("provider") or parent.get("requested_provider") or ""),
+            provider=str(creds["provider"] or parent.get("provider") or ""),
+            model=str(creds["model"] or getattr(parent_agent, "model", None) or ""),
+            base_url=str(creds["base_url"] or parent.get("base_url") or ""))
+    except RoutingPolicyError as exc:
+        raise ValueError(f"Delegation refused: {exc}") from exc
+
 def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
+    """The child's credential bundle, refused with a ``ValueError`` when ``routing_policy`` denies its route."""
+    creds = _delegation_credentials(cfg, parent_agent)
+    _refuse_denied_child_route(cfg, creds, parent_agent)
+    return creds
+
+def _delegation_credentials(cfg: dict, parent_agent) -> dict:
     """Child credential bundle from the ``delegation`` config section. Three branches: ``base_url`` set → direct
     endpoint (``api_key`` None means inherit the parent's key, so providers keyed outside OPENAI_API_KEY work);
     ``provider`` set → full bundle via the runtime provider system (same path as CLI/gateway startup); neither →

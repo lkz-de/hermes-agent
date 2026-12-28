@@ -312,6 +312,22 @@ def has_named_custom_provider(requested_provider: str) -> bool:
         return False
 
 
+def custom_route_names(provider: str, base_url: str = "") -> frozenset[str]:
+    """Every name the user's config gives this route: the aliases of the entry *provider* selects, or, for
+    an anonymous ``custom`` route, of every entry on *base_url*. Empty for a built-in provider. Reads no credential."""
+    rp = _rp()
+    entry = _get_named_custom_provider(provider, resolve_credentials=False)
+    if entry:
+        entries = [entry]
+    elif _normalize_custom_provider_name(provider or "") == "custom" and (target := _route_key(base_url)):
+        entries = [e for e in rp.get_compatible_custom_providers(rp.load_config()) or ()
+                   if isinstance(e, dict) and _route_key(_entry_url(e)) == target]
+    else:
+        return frozenset()
+    return frozenset().union(*(custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or ""))
+                               for e in entries))
+
+
 def codex_model_provider_id(requested_provider: str) -> Optional[str]:
     """Codex ``[model_providers.<id>]`` key for a configured named custom provider — its ``custom:``
     identity without the prefix (the ``providers:`` config key; legacy ``custom_providers:`` entries
