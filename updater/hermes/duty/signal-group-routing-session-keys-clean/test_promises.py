@@ -42,11 +42,10 @@ def with_gateway(hermes_home, scenario, **settings):
         async def run():
             from gateway.config import Platform, load_gateway_config
             from gateway.run import GatewayRunner
-            from plugins.platforms.signal.adapter import SignalAdapter
 
             config = load_gateway_config()
             runner = GatewayRunner(config)
-            adapter = SignalAdapter(config.platforms[Platform.SIGNAL])
+            adapter = runner._create_adapter(Platform.SIGNAL, config.platforms[Platform.SIGNAL])
             assert await adapter.connect()
             runner.adapters[Platform.SIGNAL] = adapter
             try:

@@ -14,7 +14,7 @@ setup = "UV_PYTHON=3.14 uv sync -q --frozen --group dev --group test --extra mes
 lint = '''.venv/bin/ruff check --isolated -q --select F821,F822,F823 --output-format concise --exclude .nk . ; \
 .venv/bin/ty check --ignore all --error unresolved-reference --error unresolved-import --error unknown-argument \
  --error missing-argument --error too-many-positional-arguments --output-format concise \
- agent gateway cron tools hermes_cli plugins/platforms/signal *.py'''
+ agent gateway cron tools hermes_cli $(ls -d plugins/platforms/signal 2>/dev/null) *.py'''
 test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0 \
  HERMES_PYTHON="$PWD/.venv/bin/python" bash scripts/run_tests.sh -j 4 $NK_TESTS'''
 start = "systemctl --user start hermes-gateway"

@@ -11,7 +11,7 @@ from nightkeep.config import Config  # noqa: E402
 from nightkeep.engine import Engine  # noqa: E402
 
 WATCH = 240             # and as long again after a restart, plus time to go back
-BASE = "2a47b7e2f1"
+BASE = "46d7718a52"
 
 
 def config(inst: Path) -> Config:
@@ -35,6 +35,9 @@ def main() -> int:
         engine.adopt((inst / "app").resolve(), BASE, names)
         engine = Engine(engine.cfg, night)
     rep = engine.run_night()
+    if rep["outcome"] != "advanced" and "limit" in (rep.get("try_again") or "").lower():
+        print(rep["try_again"], flush=True)     # the contract's words for an account's usage limit; the README's unit does the same
+        return 75
     if rep["outcome"] != "asked":           # as the unit in the README does, only shorter
         Engine(engine.cfg, night).watch(WATCH, every=20)
         rep = json.loads((engine.cfg.state / "nights" / f"{rep['night']}.json").read_text())

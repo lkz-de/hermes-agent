@@ -11,15 +11,17 @@ def test_a_delivery_to_a_signal_group_reaches_that_group(monkeypatch):
     """If this fails, a delivery stored as 'signal:group:<id>' is sent to a chat named 'group' and is lost."""
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.delivery import DeliveryRouter, DeliveryTarget
-    from plugins.platforms.signal.adapter import SignalAdapter
+    from gateway.run import GatewayRunner
+    from hermes_cli.plugins import discover_plugins
 
+    discover_plugins()  # the Signal adapter may be one
     daemon = FakeSignal()
     written = f"signal:group:{GROUP}"
     target = DeliveryTarget.parse(written)
 
     async def deliver():
         config = PlatformConfig(enabled=True, extra={"http_url": daemon.url, "account": BOT})
-        adapter = SignalAdapter(config)
+        adapter = GatewayRunner(GatewayConfig(platforms={Platform.SIGNAL: config}))._create_adapter(Platform.SIGNAL, config)
         assert await adapter.connect()
         try:
             router = DeliveryRouter(GatewayConfig(platforms={Platform.SIGNAL: config}), {Platform.SIGNAL: adapter})
