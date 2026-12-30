@@ -552,6 +552,7 @@ class Engine:
         old, duty, safe = Tree(Path(cur["release"]), cur["commit"]), tree.path / ".nk" / "duty", cfg.state / "tmp" / "duty"
         end = min(time.time() + cfg.probe_seconds, self.deadline - cfg.rehearse_seconds - 900)
         if self.probe_off or end - time.time() < 120:
+            self.log("not_probed", why="switched off or refused" if self.probe_off else "no time left")
             return []
         found: list[Problem] = []
         known = self.repo.untracked(tree.path)

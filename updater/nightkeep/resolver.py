@@ -113,7 +113,8 @@ Look at the upstream changes below, follow them in the checkout, and decide: doe
 Most nights the answer is no. Then write nothing and finish with: SUMMARY: NONE: <one sentence>.
 It is no when upstream only fixes, moves or renames; when the new code reaches the patched place; when the promise did not
 hold on yesterday's version either; when upstream means the new behaviour and the patch's description does not speak
-about it; or when only an unlikely set-up nobody has would show it. Do not go looking through the rest of the project.
+about it; when the user asks for it by a command or option that says so (replace, restore, delete, reset, --force: a patch
+that guards against accidents does not guard against its owner); or when only an unlikely set-up nobody has would show it. Do not go looking through the rest of the project.
 
 If yes, prove it with a test. A program judges it, not a person:
 - Write one new file, {file}, and change nothing else. Use the fixtures and helpers next to it. No network, no sleeping.
@@ -142,7 +143,8 @@ If yes, prove it with a test. A program judges it, not a person:
 
 DOUBT = """
 This test was written by a model that looked for trouble in tonight's upstream changes, so it can be wrong. If it demands
-something the patch's description does not promise, or if passing it would mean taking away what upstream meant to
+something the patch's description does not promise, if it only shows what a user gets who asks for just that (a command
+or option to replace, restore, delete or force something), or if passing it would mean taking away what upstream meant to
 add, change nothing and finish with: SUMMARY: NOT PROMISED: <why>.
 """
 
