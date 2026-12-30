@@ -66,12 +66,9 @@ class Chat:
     def say(self, text):
         self.world.gw.signal.say(text, group=self.group, mention=True)
 
-    def command(self, text):
-        """Send a command and wait for its answer in this chat."""
-        since = len(self.world.gw.signal.sent)
-        self.say(text)
-        assert until(lambda: any(m.get("groupId") == self.group for m in self.world.gw.signal.sent[since:]), 30), (
-            f"{self.name}: no answer to {text!r}\n" + self.world.gw.tail())
+    def heard(self):
+        """How many messages the bot has sent to this chat."""
+        return len([m for m in self.world.gw.signal.sent if m.get("groupId") == self.group])
 
     def turns(self):
         """The newest user message of every agent turn in this chat, tool rounds counted once."""
@@ -136,23 +133,27 @@ def world(tmp_path_factory):
 GO_ON = '{"verdict": "continue", "reason": "one leg of %s is left"}'
 
 
-def _begin(*chats, release=True):
+def _begin(*chats):
     """Set the goal of every chat; while its first turn lasts, say the rest about it."""
     for c in chats:
         c.say(c.typed[0])
     for c in chats:
         assert until(c.turns, 30), f"{c.name}: the goal was not started\n" + c.world.gw.tail()
-        for step in c.typed[1:]:
-            c.command(step)
-        if release:
-            c.ready.set()
+    for i in range(1, max(len(c.typed) for c in chats)):
+        steps = [(c, c.typed[i], c.heard()) for c in chats if i < len(c.typed)]
+        for c, step, _heard in steps:
+            c.say(step)
+        for c, step, heard in steps:
+            assert until(lambda: c.heard() > heard, 30), f"{c.name}: no answer to {step!r}\n" + c.world.gw.tail()
+    for c in chats:
+        c.ready.set()
 
 
 def test_no_automatic_turn_passes_for_the_users(world):
     """If this fails, some way of continuing a goal (a kind of goal, criterion, gate or verdict, a resume, the last
     turns of the budget) sends words that the model takes for the user's."""
-    first = [Chat(world, f"goal text: {t}", text=t, judge=[GO_ON] * 3) for t in TEXTS]
-    first += [Chat(world, k, steps=s, judge=[GO_ON] * 3) for k, s in CRITERIA.items()]
+    first = [Chat(world, f"goal text: {t}", text=t, judge=[GO_ON] * 2) for t in TEXTS]
+    first += [Chat(world, k, steps=s, judge=[GO_ON] * 2) for k, s in CRITERIA.items()]
     first.append(Chat(world, "no turn left", judge=[GO_ON] * 9))
     _begin(*first)
     plain = first[0]
@@ -166,13 +167,13 @@ def test_no_automatic_turn_passes_for_the_users(world):
     shapes = [s.replace('"wait_on_pid": 1', '"wait_on_pid": 999999999') for s in shapes]  # there is no such process
     assert any("continue" in s for s in shapes), f"the judge is told of no verdicts: {shapes}"
     shapes += ['{"done": false, "reason": "one leg of %s is left"}', "it is not finished, %s", "", '{"verdict": "%s?"}', '["%s"]']
-    second = [Chat(world, f"judge says {s!r}", judge=[s, GO_ON, GO_ON]) for s in shapes]
+    second = [Chat(world, f"judge says {s!r}", judge=[s, GO_ON]) for s in shapes]
     _begin(*second)
     world.settle()
 
     # taken up again by hand, whatever state the goal is in now
     for c in first + second:
-        c.judge[:] = [GO_ON]
+        c.judge.clear()
         c.say("/goal resume")
     world.settle()
     for c in first + second:
