@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -51,6 +52,7 @@ class Checks:
     def __init__(self, cfg: Config, repo: Repo, log):
         self.cfg, self.repo, self.log = cfg, repo, log
         self.frozen, self.copy_lock = False, threading.Lock()
+        self.wraps: bool | None = None
 
     def prepare(self, tree: Tree) -> Result:
         if tree.setup is None:
@@ -155,10 +157,11 @@ class Checks:
         cfg = self.cfg
         if listening(port):
             raise Stop(f"another program uses port {port}, so a rehearsal would talk to the wrong one; free it or set `port`")
-        env = cfg.env(NK_RELEASE=tree.path, NK_DATA=folder, NK_PORT=port)
+        wrap = self.in_place(folder)
+        env = cfg.env(NK_RELEASE=tree.path, NK_DATA=folder, NK_DATA_AS=cfg.data if wrap else folder, NK_PORT=port)
         logfile = folder.with_name(folder.name + ".log")
         with open(logfile, "wb") as out:
-            p = subprocess.Popen(cfg.rehearse_start, shell=True, executable="/bin/bash", cwd=tree.path, env=env,
+            p = subprocess.Popen([*wrap, "/bin/bash", "-c", cfg.rehearse_start], cwd=tree.path, env=env,
                                  stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
         end, r, t0 = time.time() + cfg.start_timeout, None, time.time()
         try:
@@ -183,6 +186,19 @@ class Checks:
             kill_group(p.pid)
             p.wait()
             sweep(folder)
+
+    def in_place(self, folder: Path) -> list[str]:
+        """What to put before a command so that it finds the copy under the path of the real data. Empty if the system
+        cannot do that; then stored paths may fail a trial, which the log says."""
+        real = Path(self.cfg.data).resolve()
+        wrap = [sys.executable, "-I", str(Path(__file__).with_name("inplace.py")), str(folder), str(real)]
+        if self.wraps is None:
+            inside = any(x.resolve().is_relative_to(real) for x in (self.cfg.state, self.cfg.app))
+            tried = None if inside or not real.is_dir() else subprocess.run([*wrap, "true"], capture_output=True, text=True)
+            self.wraps = tried is not None and tried.returncode == 0
+            if not self.wraps:
+                self.log("trial_path", in_place=False, why=tried.stderr[-300:] if tried else "the updater lives in the data folder")
+        return wrap if self.wraps else []
 
     def stays(self, p, tree: Tree, env: dict, logfile: Path, stay: float) -> Problem | None:
         """Some faults need time: a timer, a leak, a connection that expires. Ask at growing distances, and at the end."""

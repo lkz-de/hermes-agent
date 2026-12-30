@@ -32,7 +32,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `[commands] setup` | Install dependencies, and build if needed, inside the new version's folder |
 | `start`, `stop` | Start and stop the live service. `start` returns at once; `stop` waits until it has stopped |
 | `probe` | Exit 0 only if the live service **really does its job** |
-| `rehearse_start` | Run `$NK_RELEASE` in the foreground on the data copy `$NK_DATA`, at port `$NK_PORT` |
+| `rehearse_start` | Run `$NK_RELEASE` in the foreground on the data copy `$NK_DATA`, at port `$NK_PORT`. Give the program `$NK_DATA_AS` as its data folder: on Linux that is the path of the real data, with the copy in its place for this command only |
 | `rehearse_probe` | Like `probe`, for that rehearsal |
 | `sanitize` | Make the data copy `$NK_DATA` safe to start: no real accounts, no real messages sent |
 | `lint` | Print one finding per line as `path:line: text`, with paths relative to the version's folder |

@@ -727,6 +727,24 @@ def test_a_damaged_database_is_let_go(tmp_path):
     assert keep and not [h for h in held if h.startswith(str(tmp_path))]
 
 
+def test_a_program_that_stores_its_folder_finds_it_in_a_trial(toy):
+    """Hermes refuses a chat of another home folder; every trial on a copy failed from the night it began to store that."""
+    t = toy()
+    t.config.write_text(t.config.read_text().replace("app.py $NK_DATA ", "app.py $NK_DATA_AS "))
+    check = ("db.execute('create table if not exists home (path)')\n"
+             "if any(p != data for p, in db.execute('select path from home')): sys.exit('profile_mismatch')\n"
+             "db.execute('insert into home select ? where not exists (select 1 from home)', (data,)); db.commit()\n")
+    t.edit("remember the folder", "app.py", "# MIGRATE", check + "# MIGRATE")
+    assert t.night("n1")["outcome"] == "advanced"
+    tip = t.commit("next", {"a": "1"})
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r["reason"]
+    # what a trial writes under the real path stays in the copy
+    t.edit("writes at start", "app.py", "# MIGRATE", "open(data + '/trial', 'a').write('x'); sys.exit('no')\n# MIGRATE")
+    assert t.night("n3")["outcome"] == "held" and not (t.root / "data" / "trial").exists()
+    works(t)
+
+
 def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):
     t = toy()
     t.commit("one", {"a": "1"})
