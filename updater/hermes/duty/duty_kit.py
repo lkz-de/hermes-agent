@@ -107,9 +107,10 @@ class _Server:
 
 class FakeModel(_Server):
     """OpenAI-compatible endpoint. ``rules`` maps a request to a reply: text, ``{"tool": name, "args": {}}``,
-    or a list of such tool calls for one turn."""
+    or a list of such tool calls for one turn. ``counts`` tells how many tokens a request had."""
 
     def __init__(self):
+        self.counts = lambda body: 10
         self.requests, self.rules = [], []
         model = self
 
@@ -133,7 +134,8 @@ class FakeModel(_Server):
                         for i, call in enumerate(calls)]}
                 finish = "tool_calls" if calls else "stop"
                 base = {"id": "c1", "created": int(time.time()), "model": body.get("model") or "fake-model"}
-                usage = {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}
+                tokens = model.counts(body)
+                usage = {"prompt_tokens": tokens, "completion_tokens": 3, "total_tokens": tokens + 3}
                 if not body.get("stream"):
                     return self._send({**base, "object": "chat.completion", "usage": usage, "choices": [
                         {"index": 0, "finish_reason": finish, "message": message}]})
