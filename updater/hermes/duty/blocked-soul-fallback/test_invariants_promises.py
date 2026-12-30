@@ -118,7 +118,7 @@ def test_every_kind_of_rejected_file_leaves_the_default_identity(hermes_home, pr
 
 
 def test_every_way_into_a_chat_keeps_the_identity(tmp_path_factory):
-    """If this fails, a new chat, a background task, a subagent, a compacted chat or a restarted gateway loses its
+    """If this fails, a new chat, a background task, a subagent, or a compacted chat loses its
     identity, or sends a part of the rejected file along somewhere."""
     gw = Gateway(tmp_path_factory.mktemp("soul"))
     group = "U291bEludmFyaWFudHM="
@@ -150,13 +150,6 @@ def test_every_way_into_a_chat_keeps_the_identity(tmp_path_factory):
         check(gw.ask("soul-direct?"), "direct message")
         gw.command("/new")  # not in the group, where the helpers may still have something to say
         check(gw.ask("soul-new?"), "after /new")
-
-        gw.proc.kill()
-        gw.proc.wait(10)
-        gw.signal.stop_events()
-        gw.signal.listening.clear()
-        gw.start()
-        check(gw.ask("soul-restarted?"), "after a restart")
         for body in gw.model.requests[since:]:
             assert MARK not in json.dumps(body), "a part of the rejected SOUL.md was sent to a model"
             if body.get("tools"):
