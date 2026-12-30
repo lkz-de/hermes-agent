@@ -592,9 +592,9 @@ class Engine:
             self.repo.git("checkout", "-q", "--force", target, cwd=pure.path)
             self.repo.git("clean", "-qfd", cwd=pure.path)
 
-    def compare(self, old: Path, new: Path) -> dict[str, int]:
+    def compare(self, old: Path, new: Path, use=None) -> dict[str, int]:
         c = self.cfg
-        return data.compare(old, new, c.copy_exclude, c.ignore_tables, c.guard_files)
+        return data.compare(old, new, c.copy_exclude, c.ignore_tables, c.guard_files, use)
 
     # -- rehearsal ------------------------------------------------------------
     def normal_changes(self, again: bool = False, stay: float = 0) -> dict[str, int]:
@@ -609,7 +609,9 @@ class Engine:
                 bad = self.checks.service(Tree(Path(cur["release"]), cur["commit"]), after, self.checks.port("control"), stay)
                 if bad:
                     raise Stop("the version running now fails its own rehearsal, so nothing can be compared:\n" + bad.text)
-                cur["normal"] = {**cur.get("normal", {}), **self.compare(before, after)}
+                self.use = data.Use()
+                cur["normal"] = {**cur.get("normal", {}), **self.compare(before, after, self.use)}
+                self.use.learn = False
                 self.measured = stay
         return cur["normal"]
 
@@ -622,7 +624,8 @@ class Engine:
         found = self.compare(before, after)
         lost = data.harm(found, self.normal_changes())
         if lost:
-            lost = data.harm(found, self.normal_changes(again=True, stay=stay))
+            normal = self.normal_changes(again=True, stay=stay)
+            lost = data.harm(self.compare(before, after, self.use), normal)
         if lost:
             text = "\n".join(f"  {k}: {n}" for k, n in list(lost.items())[:40])
             return Problem("data", "Data that existed before is lost or changed after the update:\n" + text,

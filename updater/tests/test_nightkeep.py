@@ -529,6 +529,9 @@ def test_a_schema_bump_goes_live(toy):
     ("update t set body = ''", True),
     ("update t set body = null", True),
     ("update t set body = substr(body, 1, 3)", True),
+    ("update t set last_seen = last_seen + 60", False),                             # a clock moves on
+    ("update t set last_seen = last_seen - 60", True),
+    ("update t set at = at + 60", True),
     ("update t set code = '7'", True),                                              # 007 is not 7
     ("update t set archived_at = 5", True),                                         # filled in, and the row is over
     ("delete from t where id = 2", True),
@@ -550,7 +553,7 @@ def test_a_schema_bump_goes_live(toy):
     ("update t set body = cast(body as blob)", False),
     ("create table codes (t_id, code); insert into codes select id, code from t; alter table t drop column code", False),
     ("create table codes (t_id, code); insert into codes select id + 1, code from t; alter table t drop column code", True),
-    ("create table n (id integer primary key, body, chat, doc, at, code integer, archived_at); insert into n select * from t;"
+    ("create table n (id integer primary key, body, chat, doc, at, code integer, archived_at, last_seen); insert into n select * from t;"
      "drop table t; alter table n rename to t", True),                              # a column of numbers turns 007 into 7
 ])
 def test_only_missing_information_counts_as_lost(tmp_path, change, found):
@@ -558,8 +561,8 @@ def test_only_missing_information_counts_as_lost(tmp_path, change, found):
     from nightkeep.data import compare_db
     for name, more in (("old", ""), ("new", change)):
         db = sqlite3.connect(tmp_path / name)
-        db.executescript("create table t (id integer primary key, body, chat, doc, at, code, archived_at);"
-                         "insert into t values (1, 'hello', null, '{\"a\": null}', 1791936000, '007', null),"
+        db.executescript("create table t (id integer primary key, body, chat, doc, at, code, archived_at, last_seen integer default 1791936000);"
+                         "insert into t (id, body, chat, doc, at, code, archived_at) values (1, 'hello', null, '{\"a\": null}', 1791936000, '007', null),"
                          f"(2, 'world', '', '[]', 1791936000, '007', null); {more}")
         db.close()
     assert bool(compare_db(tmp_path / "old", tmp_path / "new", [])) == found
@@ -629,6 +632,45 @@ def test_filling_in_empty_fields_goes_live(toy):
     r = t.night("n1")
     assert (r["outcome"], r["base"]) == ("advanced", tip), r
     works(t)
+
+
+def test_new_values_in_an_entry_that_is_in_use_go_live_and_elsewhere_do_not(toy):
+    """A continued chat got the newer version's tool list, and the updater refused every version from then on."""
+    t = toy()
+    db = sqlite3.connect(t.root / "data" / "app.db")
+    db.executescript("create table chats (id integer primary key, use_count integer, tools, user_id);"
+                     "insert into chats values (1, 5, 'a,b', 'ann'), (2, 7, 'a,b', 'bob')")
+    db.close()
+    head = "import sqlite3 as sq, sys as sy\n_c = sq.connect(sy.argv[1] + '/app.db')\n"
+    use = "_c.execute('update chats set use_count = use_count + 1 where id = 1'); _c.commit()\n"
+    t.edit("counts uses", "app.py", "import json,", head + use + "import json,")
+    assert t.night("n1")["outcome"] == "advanced"
+    tip = t.edit("new tool", "app.py", use, use + "_c.execute(\"update chats set tools = 'a,c' where id = 1\"); _c.commit()\n")
+    r = t.night("n2")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    for n, wrong in enumerate(["tools = 'x'", "user_id = 'eve' where id = 1", "tools = '' where id = 1"]):
+        bad = t.edit(f"bad {n}", "app.py", "import json,", f"_c.execute(\"update chats set {wrong}\"); _c.commit()\nimport json,")
+        r = t.night(f"b{n}")
+        assert r["base"] != bad and "chats" in str(r["events"]), (wrong, r)
+        tip = t.edit(f"good {n}", "app.py", f"_c.execute(\"update chats set {wrong}\"); _c.commit()\nimport json,", "import json,")
+    works(t)
+
+
+def test_only_the_entry_in_use_is_excused_in_a_json_file(tmp_path):
+    from nightkeep.data import Use, compare
+    def write(name, **more):
+        (tmp_path / name).mkdir()
+        doc = {"jobs": [{"id": "a", "last": 1, "state": "on"}, {"id": "b", "last": 1, "state": "on"}]}
+        for k, v in more.items():
+            doc["jobs"]["ab".index(k[0])][k[2:]] = v
+        (tmp_path / name / "jobs.json").write_text(json.dumps(doc))
+        return tmp_path / name
+    old, use = write("old"), Use()
+    compare(old, write("today", a_last=2), [], [], use=use)
+    use.learn = False
+    found = [compare(old, write(f"new{i}", **m), [], [], use=use) for i, m in enumerate(
+        [{"a_last": 2, "a_state": "busy"}, {"b_state": "busy"}, {"a_state": None}])]
+    assert [bool(f) for f in found] == [False, True, True], found
 
 
 def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):

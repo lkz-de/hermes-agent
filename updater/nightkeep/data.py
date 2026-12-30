@@ -32,6 +32,26 @@ SHADOW = re.compile(r"_(content|data|idx|docsize|config|segments|segdir|stat|nod
 NUMBER = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?")         # 007 and +49 are names, not numbers
 
 
+class Use:
+    """The entries that ordinary use touches. Filled while the version running today is compared (`learn`), then asked
+    about another version: a new value there comes from using the entry, not from damage to what is stored."""
+
+    def __init__(self):
+        self.rows, self.learn, self.file = set(), True, ""
+
+    def excuses(self, entry: str, name: str, new) -> bool:
+        """An emptied field, or one that says which chat, user or file this is, is never excused."""
+        spot = (self.file, entry)
+        if self.learn:
+            self.rows.add(spot)
+            return False
+        return spot in self.rows and _norm(new) not in EMPTY and not IDENTITY.search(name)
+
+
+GROWS = re.compile(r"((^|[_./])(last|updated|modified|seen|accessed|touched|heartbeat)(_|$)[a-z_]*|(_|^)(count|total)s?)$", re.I)
+IDENTITY = re.compile(r"(id|key|path|token|secret|password|url)$", re.I)
+
+
 def is_sqlite(p: Path) -> bool:
     try:
         with open(p, "rb") as f:
@@ -98,7 +118,7 @@ def _columns(c, schema: str, table: str):
     return [r[1] for r in info], [r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]]
 
 
-def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
+def compare_db(old: Path, new: Path, ignore: list[str], use: Use | None = None) -> dict[str, int]:
     """What the rows of `old` lost on the way to `new`: {'table: lost': n, 'table.column: changed': n}."""
     found: dict[str, int] = {}
     try:
@@ -109,7 +129,10 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
         if state not in (b"ok", "ok"):
             return {"database: damaged": 1}
         c.text_factory = str
-        c.create_function("nk_lost", 4, _value_lost)
+        def lost_here(a, b, name, row, entry):
+            return int(not (use and use.excuses(entry, name, b)) and _value_lost(a, b, name, row))
+        c.create_function("nk_lost", 5, lost_here)
+        c.create_function("nk_moved", 2, _value_lost)
         c.create_function("nk_shuts", 2, _shuts)
         before, after = _tables(c, "old"), _tables(c, "main")
         for t, sql in before.items():
@@ -161,13 +184,14 @@ def _rows_lost(c, t: str, n: str, before: dict, after: dict, ignore: list[str]) 
     join = f"from old.{_q(t)} o left join main.{_q(n)} n on " + " and ".join(f"o.{_q(a)} = n.{_q(b)}" for a, b in pairs)
     here = f"{join} where n.{_q(y0)} is not null"
     row = f"o.{_q(k0)}" if len(key) == 1 else "''"
+    entry = f"{_s(t)} || " + " || ".join(f"'|' || quote(o.{_q(a)})" for a, _ in pairs)
     lost = c.execute(f"select count(*) {join} where n.{_q(y0)} is null and o.{_q(k0)} is not null").fetchone()[0]
     if lost:
         found[f"{t}: lost"] = lost
     for i in range(0, len(common), 50):
         part = common[i:i + 50]                             # the + keeps SQLite from taking '007' for 7
         sums = ",".join(f"coalesce(sum(case when +o.{_q(x)} is +n.{_q(x)} collate binary then 0 "
-                        f"else nk_lost(o.{_q(x)}, n.{_q(x)}, {_s(f'{t}.{x}')}, {row}) end),0)" for x in part)
+                        f"else nk_lost(o.{_q(x)}, n.{_q(x)}, {_s(f'{t}.{x}')}, {row}, {entry}) end),0)" for x in part)
         found.update({f"{t}.{x}: changed": h for x, h in zip(part, c.execute(f"select {sums} {here}").fetchone()) if h})
     if found and not key and left >= rows and set(cols) <= set(now):        # a rebuild numbers the rows anew
         names = ",".join(map(_q, cols))
@@ -177,7 +201,7 @@ def _rows_lost(c, t: str, n: str, before: dict, after: dict, ignore: list[str]) 
     for x in cols:
         if x not in now and x not in key and _used(c, t, x):
             to = [y for y in fresh if not c.execute(f"select 1 {here} and o.{_q(x)} is not null and o.{_q(x)} <> '' and "
-                                                    f"nk_lost(o.{_q(x)}, n.{_q(y)}, '', '') limit 1").fetchone()]
+                                                    f"nk_moved(o.{_q(x)}, n.{_q(y)}) limit 1").fetchone()]
             if _closing(x) or x.lower() in SHOWING:
                 renamed.update(to)
             if not to and not (len(key) == 1 and _elsewhere(c, t, k0, x, before, after)):
@@ -270,6 +294,11 @@ def _paths(value, at="") -> dict:
     return {at: value}
 
 
+def _entry(path: str) -> str:
+    """The entry of a JSON file that a path belongs to: /jobs[7]/last_run is about /jobs[7]."""
+    return re.match(r"(/[^/\[]*)?(\[[^\]]*\])?", path).group()
+
+
 def _json_lost(old, new) -> dict[str, str]:
     """{path: gone or changed}. A text in a list may take another place in it."""
     a, b = _paths(old), _paths(new)
@@ -341,6 +370,10 @@ def _value_lost(old, new, name="", row="") -> int:
         return int(_closing(name) and b not in (*EMPTY, 0))
     if _same(a, b):
         return 0
+    if GROWS.search(name):                                  # a clock or counter that moves on
+        x, y = ((_moment(v) or (None,))[0] for v in (a, b))
+        if x is not None and y is not None and x < y < time.time() + 86400:
+            return 0
     if VERSION.search(name) or VERSION.search(str(row)):
         x, y = (list(map(int, re.findall(r"\d+", str(v)))) for v in (a, b))
         if x and y > x:
@@ -382,11 +415,14 @@ def _moved(rel: Path, old: Path, new: Path, exclude: list[str]) -> Path | None:
     return best[0] if len(best) == 1 else None
 
 
-def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=("*",)) -> dict[str, int]:
+def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=("*",),
+            use: Use | None = None) -> dict[str, int]:
     """Everything in `old` that is missing or different in `new`, by file."""
     found: dict[str, int] = {}
     for rel in files(old, exclude):
         a, b = old / rel, new / rel
+        if use:
+            use.file = str(rel)
         if not is_sqlite(a) and not skipped(rel, guard):
             continue
         if not b.exists() and (place := _moved(rel, old, new, exclude)):
@@ -394,7 +430,7 @@ def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=(
         if not b.exists():
             found[f"{rel}: file gone"] = 1
         elif is_sqlite(a):
-            found.update({f"{rel} {k}": n for k, n in compare_db(a, b, ignore).items()})
+            found.update({f"{rel} {k}": n for k, n in compare_db(a, b, ignore, use).items()})
         elif rel.suffix == ".json" and a.stat().st_size < JSON_LIMIT:
             try:
                 before = json.loads(a.read_text())
@@ -405,7 +441,14 @@ def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=(
             except ValueError:
                 found[f"{rel}: no longer valid JSON"] = 1
                 continue
-            found.update({f"{rel} {p}: {how}": 1 for p, how in _json_lost(before, after).items()})
+            now = _paths(after)
+            if use and use.learn:
+                was = _paths(before)
+                for p in was.keys() | now.keys():
+                    if was.get(p) != now.get(p):
+                        use.excuses(_entry(p), p, None)
+            found.update({f"{rel} {p}: {how}": 1 for p, how in _json_lost(before, after).items()
+                          if not (use and how == "changed" and use.excuses(_entry(p), p, now[p]))})
         elif a.stat().st_size and not b.stat().st_size:
             found[f"{rel}: emptied"] = 1
         else:
