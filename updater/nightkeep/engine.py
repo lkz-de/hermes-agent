@@ -48,7 +48,9 @@ class Engine:
         self.alone: dict[tuple, Problem | None] = {}      # upstream commit and stay -> what is wrong with it by itself
         self.fair: bool | None = None                   # does plain upstream do the job at today's base?
         self.control_lock, self.measured = threading.Lock(), -1.0
-        self.probed: set[str] = set()                   # patches a model has looked at tonight
+        self.probed: set[str] = set()                   # patches a model has been asked about tonight
+        self.near: set[str] | None = None               # patches it should look at; None = we did not get that far
+        self.looked: set[str] = set()                   # those it has really looked at
         self.probe_spend, self.probe_off = 0.0, not (cfg.probe_usd and cfg.resolver and cfg.duty_test)
         self.good: dict = {}                            # the finished version before a probe found something
         self.tell: list[str] = []
@@ -550,7 +552,7 @@ class Engine:
         """Have a model look at the patches that upstream came near to. An extra: whatever goes wrong here, the night goes on."""
         cfg, cur = self.cfg, self.state["current"]
         old, duty, safe = Tree(Path(cur["release"]), cur["commit"]), tree.path / ".nk" / "duty", cfg.state / "tmp" / "duty"
-        end = min(time.time() + cfg.probe_seconds, self.deadline - cfg.rehearse_seconds - 900)
+        end = min(time.time() + cfg.probe_seconds, self.deadline - cfg.rehearse_seconds - 500)
         if self.probe_off or end - time.time() < 120:
             self.log("not_probed", why="switched off or refused" if self.probe_off else "no time left")
             return []
@@ -563,15 +565,23 @@ class Engine:
             self.log("probe_error", error=str(e))
             return []
         try:
-            near = probing.nearest(self.repo, self.checks, tree, stack, cur["base"], target)
-            self.log("near", patches={n.patch: round(n.score, 1) for n in near} or "none")
+            since = {n: self.not_looked_since(n) for n, _ in stack}
+            near = []
+            for base in dict.fromkeys(v["base"] for v in since.values()):
+                part = [(n, k) for n, k in stack if since[n]["base"] == base]
+                near += probing.nearest(self.repo, self.checks, tree, part, base, target)
+            near.sort(key=lambda n: (since[n.patch] is cur, -n.score))      # what was left over comes first
+            self.near = {n.patch for n in near}
+            self.log("near", patches={n.patch: round(n.score, 1) for n in near} or "none",
+                     left_over=sorted(n for n in self.near if since[n] is not cur) or "none")
             for n in near:
                 usd = min(cfg.probe_usd / 2, cfg.probe_usd - self.probe_spend, cfg.night_usd - self.spend - 1)    # 1: for a repair
                 if self.probe_off or usd < 0.15 or end - time.time() < 120:
                     break
                 if n.patch not in self.probed:
                     self.probed.add(n.patch)
-                    found += self.probe_one(old, tree, target, n, usd, end - time.time())
+                    was = since[n.patch]
+                    found += self.probe_one(Tree(Path(was["release"]), was["commit"]), tree, target, n, was["base"], usd, end - time.time())
         except Exception as e:
             self.log("probe_error", error=f"{type(e).__name__}: {e}")
         finally:
@@ -587,7 +597,20 @@ class Engine:
                 (home / p.key).write_bytes(p.test)
         return found
 
-    def probe_one(self, old: Tree, tree: Tree, target: str, near: probing.Near, usd: float, seconds: float) -> list[Problem]:
+    def not_looked_since(self, patch: str) -> dict:
+        """The version up to which the patch has been looked at. Usually today's; an older one, as long as it is on the
+        disk, if there was no time or money for it on the night after that one."""
+        was = self.state.get("not_looked_since", {}).get(patch)
+        return was if was and Path(was["release"]).is_dir() else self.state["current"]
+
+    def carry_over(self, names: list[str]) -> None:
+        """A version goes live. Remember which patches nobody has looked at since when."""
+        if self.cfg.probe_usd and self.cfg.resolver and self.cfg.duty_test:
+            self.state["not_looked_since"] = {
+                n: {k: v for k, v in self.not_looked_since(n).items() if k in ("release", "commit", "base")}
+                for n in names if n not in self.looked and (self.near is None or n in self.near)}
+
+    def probe_one(self, old: Tree, tree: Tree, target: str, near: probing.Near, base: str, usd: float, seconds: float) -> list[Problem]:
         folder = tree.path / ".nk" / "probing"
         shutil.rmtree(folder, ignore_errors=True)
         shutil.copytree(self.cfg.state / "tmp" / "duty", folder)
@@ -595,11 +618,12 @@ class Engine:
         (folder / near.patch).mkdir(exist_ok=True)
         self.give_tools(tree.path, old.path)
         task = resolver.probe_task(self.repo, near.patch, self.state["original"][near.patch], near,
-                                   f".nk/probing/{near.patch}/{file}", self.state["current"]["base"], target)
+                                   f".nk/probing/{near.patch}/{file}", base, target)
         r, cost, summary = resolver.call(self.cfg, tree.path, task, seconds, usd)
         cost = cost or (usd if r.timed_out else 0)
         self.spend, self.probe_spend = self.spend + cost, self.probe_spend + cost
         self.probe_off = not r.ok and not cost              # it did not even start: do not ask again tonight
+        self.looked |= {near.patch} if r.ok else set()
         written = folder / near.patch / file
         text = written.read_bytes() if written.is_file() else b""
         self.repo.git("reset", "-q", "--hard", tree.commit, cwd=tree.path)
@@ -902,6 +926,7 @@ class Engine:
             self.undo()
             raise GiveUp(f"undone after the switch: {why}")
         self.state["previous"] = {k: v for k, v in cur.items() if k != "normal"}
+        self.carry_over(list(self.state["original"]))
         self.state["current"] = {"release": str(tree.path), "commit": tree.commit, "base": base, "night": self.night,
                                  "normal": cur.get("normal", {}), "keeps_new_data": bool(tree.cache.get("reversible"))}
         del self.state["switching"]

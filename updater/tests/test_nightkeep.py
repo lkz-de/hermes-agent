@@ -1051,6 +1051,24 @@ def test_a_probe_nobody_can_satisfy_holds_updates_for_three_nights_only(toy, tmp
     works(t)
 
 
+def test_what_there_was_no_time_to_look_at_is_looked_at_on_the_next_night(toy, tmp_path):
+    t = probing_toy(toy, tmp_path)
+    t.config.write_text(t.config.read_text() + "probe_seconds = 0\n")
+    t.edit("a longer greeting", "greet.py", *WELCOME)
+    r = t.night("n1")
+    assert r["outcome"] == "advanced" and not calls(tmp_path, "probe") and not kept_probes(t), r
+    t.config.write_text(t.config.read_text().replace("probe_seconds = 0", ""))
+    tip = t.commit("nothing near", {"a": "1"})
+    r = t.night("n2")
+    assert (r["outcome"], r["base"], r["patches"]["shout"]) == ("advanced", tip, "repaired"), r
+    assert "evidence" in verdicts(r) and kept_probes(t) == ["test_probing_n2_shout.py"]
+    works(t)
+    asked = len(calls(tmp_path, "probe"))
+    t.commit("nothing near either", {"a": "2"})
+    assert t.night("n3")["outcome"] == "advanced" and len(calls(tmp_path, "probe")) == asked
+    works(t)
+
+
 def test_probing_keeps_to_its_share_and_can_be_switched_off(toy, tmp_path):
     t = probing_toy(toy, tmp_path, probe="", none="SUMMARY: NONE: fine")
     t.config.write_text(t.config.read_text() + "probe_usd = 0.4\n")

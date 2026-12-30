@@ -202,6 +202,8 @@ command that does the same job without passing the place you patched.
 - **If the repair fails**, Nightkeep takes the newest version before the culprit. After three nights the test is put
   aside, the update goes through, and you are told.
 - A usage limit, an error or an empty budget has the same effect as no probing.
+- What there was no time or money for is looked at on the next night, against the last version that was looked at (as long
+  as that is still on the disk, see `keep_releases`).
 
 ## Limits
 
