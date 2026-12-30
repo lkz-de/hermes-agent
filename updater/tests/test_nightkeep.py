@@ -455,6 +455,24 @@ def test_files_overwritten_only_on_the_live_folder_come_back(toy):
     works(t)
 
 
+@pytest.mark.parametrize("harm", [
+    'open(data + "/settings.json", "w").write("{\\"a\\": ")',
+    'open(data + "/other.db", "r+b").truncate(5000)'])
+def test_damage_that_happens_only_on_the_live_folder_is_undone(toy, harm):
+    t = toy()
+    (t.root / "data" / "settings.json").write_text('{"a": 1}')
+    db = sqlite3.connect(t.root / "data" / "other.db")
+    db.executescript("create table n (id integer primary key, body)")
+    db.executemany("insert into n values (?, ?)", [(i, "x" * 500) for i in range(200)])
+    db.commit()
+    db.close()
+    t.edit("bad live", "app.py", "# MIGRATE", f'if data.endswith("/data"): {harm}\n# MIGRATE')
+    assert t.night("n1")["outcome"] == "undone"
+    assert json.loads((t.root / "data" / "settings.json").read_text()) == {"a": 1}
+    assert sqlite3.connect(t.root / "data" / "other.db").execute("select count(*) from n").fetchone()[0] == 200
+    works(t)
+
+
 def test_a_resolver_that_is_cut_off_counts_as_its_whole_allowance(tmp_path):
     from types import SimpleNamespace
     from nightkeep.engine import Engine, GiveUp
@@ -520,6 +538,20 @@ def test_a_schema_bump_goes_live(toy):
     ("alter table t rename to chats", False),
     ("alter table t rename to chats; delete from chats where id = 2", True),
     ("create table chats as select * from t; update chats set body = 'x'; drop table t", True),
+    ("alter table t rename column id to chat_id", False),
+    ("alter table t rename column id to chat_id; update t set body = ''", True),
+    ("alter table t rename to chats; alter table chats rename column id to chat_id", False),
+    ("alter table t add column archived default 1", True),                          # nothing is lost, and nothing is shown
+    ("alter table t add column archived default 0; alter table t add column enabled default 1", False),
+    ("alter table t add column enabled default 0", True),
+    ("update t set archived_at = 0", False),
+    ("update t set at = at * 1000", False),                                         # seconds, then milliseconds
+    ("update t set body = ' ' || body || ' '", False),
+    ("update t set body = cast(body as blob)", False),
+    ("create table codes (t_id, code); insert into codes select id, code from t; alter table t drop column code", False),
+    ("create table codes (t_id, code); insert into codes select id + 1, code from t; alter table t drop column code", True),
+    ("create table n (id integer primary key, body, chat, doc, at, code integer, archived_at); insert into n select * from t;"
+     "drop table t; alter table n rename to t", True),                              # a column of numbers turns 007 into 7
 ])
 def test_only_missing_information_counts_as_lost(tmp_path, change, found):
     """The updater once refused 27 nights because empty fields had been filled in."""
@@ -531,6 +563,59 @@ def test_only_missing_information_counts_as_lost(tmp_path, change, found):
                          f"(2, 'world', '', '[]', 1791936000, '007', null); {more}")
         db.close()
     assert bool(compare_db(tmp_path / "old", tmp_path / "new", [])) == found
+
+
+@pytest.mark.parametrize("setup, change, found", [
+    ("create table t (a); insert into t values (1), (2), (3); delete from t where a = 2",
+     "create table n (a); insert into n select a from t; drop table t; alter table n rename to t", False),   # new rowids
+    ("create table t (a); insert into t values (1), (2), (3)", "delete from t where a = 2; insert into t values (9)", True),
+    ("create table s (k text primary key, v); insert into s values ('schema_version', '5')", "update s set v = '6'", False),
+    ("create table s (k text primary key, v); insert into s values ('schema_version', '5')", "update s set v = '4'", True),
+    ("create table s (k text primary key, v); insert into s values ('theme', 'dark')", "update s set v = '\"dark\"'", False),
+    ("create table s (id integer primary key, v text); insert into s values (1, '123456789012345678')",
+     "alter table s rename to o; create table s (id integer primary key, v integer);"
+     "insert into s values (1, 123456789012345680); drop table o", True),                                    # rounded
+    ("create table p (id integer primary key); create table c (id integer primary key, p references p(id));"
+     "insert into p values (1); insert into c values (1, 1)",
+     "alter table p rename to o; create table p (id integer primary key); insert into p select * from o; drop table o", True),
+    ("create virtual table n using fts5(body); create table n_tags (id integer primary key, tag); insert into n_tags values (1, 'a')",
+     "delete from n_tags", True),
+    ("create table t (id integer primary key, a, b default 'x'); insert into t (a) values (1)", "alter table t drop column b", False),
+    ("create table t (id integer primary key, a, b default 'x'); insert into t (b) values ('y')", "alter table t drop column b", True),
+    ("create table a (id integer primary key, v); create table b (id integer primary key, v); insert into a values (1, 5);"
+     "insert into b values (1, 5)", "drop table a", True),                                                   # a chance twin
+])
+def test_a_rebuild_is_told_from_damage(tmp_path, setup, change, found):
+    from nightkeep.data import compare_db
+    for name, more in (("old", ""), ("new", change)):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript(f"{setup}; {more}")
+        db.close()
+    assert bool(compare_db(tmp_path / "old", tmp_path / "new", [])) == found
+
+
+@pytest.mark.parametrize("old, new, lost", [
+    ({"a.json": '{"v": ["x", "y"]}'}, {"etc/a.json": '{"v": ["w", "y", "x"]}'}, False),
+    ({"a.json": '{"k": 1}'}, {"etc/a.json": "{}"}, True),
+    ({"a.json": '{"version": 3}'}, {"a.json": '{"version": 4}'}, False),
+    ({"a.json": '[{"id": "x"}]'}, {"a.json": '[{"id": "x", "enabled": false}]'}, True),
+    ({".env": "K=1\n"}, {".env": 'K="1"\n'}, False),
+    ({"s.jsonl": '{"a": 1}\n{"a": 2}\n'}, {"s.jsonl": '{"a": 1, "b": 1}\n{"a": 2, "b": 1}\n'}, False),
+    ({"s.jsonl": '{"a": 1}\n{"a": 2}\n{"a": 3}\n'}, {"s.jsonl": '{"a": 2}\n{"a": 3}\n'}, True),
+    ({"n.md": "a\nb\nc\nd\ne\n"}, {"n.md": "a\nb\nc\n"}, True),
+])
+def test_moved_and_shortened_files_lost(tmp_path, old, new, lost):
+    from nightkeep.data import compare
+    for d, content in (("a", old), ("b", new)):
+        for name, text in content.items():
+            (tmp_path / d / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / d / name).write_text(text)
+    assert bool(compare(tmp_path / "a", tmp_path / "b", [], [])) == lost
+
+
+def test_a_habit_of_losing_rows_does_not_cover_losing_all():
+    from nightkeep.data import harm
+    assert not harm({"t: lost": 5}, {"t: lost": 3}) and harm({"t: lost": 5000}, {"t: lost": 3})
 
 
 def test_filling_in_empty_fields_goes_live(toy):

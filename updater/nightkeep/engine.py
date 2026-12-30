@@ -756,9 +756,13 @@ class Engine:
             time.sleep(cfg.soak_seconds)
             ok, why = self.healthy(20), "stopped answering during the first minutes"
         if ok and cfg.data:
-            lost = data.harm(self.compare(snap, cfg.data), cur.get("normal", {}))
-            lost = {k: n for k, n in lost.items() if k.endswith((": lost", ": table gone", ": column gone", ": gone",
-                                                               ": file gone", ": emptied", ": overwritten"))}
+            def lost_live():
+                return data.serious(data.harm(self.compare(snap, cfg.data), cur.get("normal", {})))
+            lost = lost_live()
+            if lost:                            # not a file caught while it was being written
+                time.sleep(3)
+                again = lost_live()
+                lost = {k: n for k, n in again.items() if k in lost}
             ok, why = not lost, f"live data lost: {lost}"
         if not ok:
             self.log("unhealthy", why=why)
