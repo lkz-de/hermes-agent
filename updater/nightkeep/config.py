@@ -30,6 +30,7 @@ class Config:
     test_file: str = r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|_test\.\w+$|\.(test|spec)\.\w+$"
     test_name: str = r"(?:def|func|fn)\s+([Tt]est\w+)|\b(?:it|test)\(\s*['\"]([^'\"]+)"
     failed_line: str = r"^(?:FAILED|ERROR)\s+(\S+)"
+    assert_line: str = r"^\S+:\d+: AssertionError|ERR_ASSERTION|AssertionError \["     # a check failed, not the test itself
     critical_tests: list[str] = field(default_factory=list)
     duty_dir: Path | None = None    # duty/<patch>/… : tests of what each patch is for
     duty_test: str = ""             # runs the files in $NK_TESTS from the duty folder
@@ -43,6 +44,8 @@ class Config:
     resolver_tries: int = 3
     resolver_timeout: int = 1200
     night_usd: float = 3.0          # all resolver calls of one night together
+    probe_usd: float = 1.2          # of night_usd, for looking for promises that tonight's upstream breaks unseen, half for one patch; 0 = off
+    probe_seconds: int = 600        # all of that together
     # limits
     test_timeout: int = 900
     start_timeout: int = 90

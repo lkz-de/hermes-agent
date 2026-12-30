@@ -923,3 +923,140 @@ def test_a_promise_test_that_fails_today_is_not_kept(toy, tmp_path):
     r = t.nk("promises", "polite")
     assert r.returncode == 1 and "none was kept" in r.stdout, r.stdout + r.stderr
     assert [p.name for p in (t.root / "duty" / "polite").glob("*.py")] == ["test_old.py"]
+
+
+# -- looking for promises that no test covers -----------------------------------------------------------------
+WELCOME = ('def greeting(name):\n', 'def welcome(name):\n    return PREFIX + " " + name + ", welcome"\n\n\ndef greeting(name):\n')
+PROBE = '''import greet
+
+
+def test_known_way_is_loud():
+    assert greet.greeting("bob") == greet.greeting("bob").upper()
+
+
+def test_new_way_is_loud():
+    if not hasattr(greet, "welcome"):
+        return
+    assert greet.welcome("bob") == greet.welcome("bob").upper()
+'''
+MEND = "s = open('greet.py').read(); open('greet.py', 'w').write(s.replace('name + \", welcome\"', '(name + \", welcome\").upper()')" \
+       ".replace('return PREFIX + \" \" + (', 'return PREFIX.upper() + \" \" + ('))\n"
+
+
+def prober(tmp_path, probe=PROBE, repair=MEND, none="SUMMARY: found one"):
+    """A model that proposes `probe`, and does `repair` when asked to repair. Notes what it was asked, and for how much."""
+    return resolver(tmp_path, f'''import json, os, re, sys
+task = sys.stdin.read()
+kind = "probe" if "A program judges it" in task else "repair"
+open({str(tmp_path / 'calls')!r}, "a").write(kind + " " + os.environ["NK_BUDGET_USD"] + "\\n")
+if kind == "probe":
+    where, text = re.search(r"Write one new file, (\\S+),", task)[1], {probe!r} if "patch 'shout'" in task else ""
+    open("greet.py", "a").write("broken(")         # whatever else it touches is thrown away
+    if text.startswith("exit"):
+        sys.exit(text)
+    if text:
+        open(where, "w").write(text)
+    print(json.dumps({{"total_cost_usd": 0.3, "result": {none!r}}}))
+else:
+    said = "SUMMARY: mended"
+    exec({repair!r})
+    print(json.dumps({{"total_cost_usd": 0.2, "result": said}}))
+''')
+
+
+def probing_toy(toy, tmp_path, stay=0, **how):
+    t = toy(prober(tmp_path, **how), stay)
+    with_duty(t, tmp_path)
+    (t.root / "duty" / "shout").mkdir()
+    (t.root / "duty" / "shout" / "test_loud.py").write_text("def test_loud():\n    from greet import greeting\n    assert greeting('x').isupper()\n")
+    return t
+
+
+def calls(tmp_path, kind):
+    p = tmp_path / "calls"
+    return [ln.split()[1] for ln in p.read_text().splitlines() if ln.startswith(kind)] if p.exists() else []
+
+
+def kept_probes(t):
+    return sorted(p.name for p in (t.root / "app" / ".nk" / "duty" / "shout").glob("*probing*.py"))
+
+
+def verdicts(r):
+    return [e["verdict"] for e in r["events"] if e["event"] == "probed"]
+
+
+def test_a_new_way_around_a_patch_is_proved_repaired_and_watched_from_then_on(toy, tmp_path):
+    t = probing_toy(toy, tmp_path)
+    tip = t.edit("a longer greeting", "greet.py", *WELCOME)
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], r["patches"]["shout"]) == ("advanced", tip, "repaired"), r
+    assert "evidence" in verdicts(r) and kept_probes(t) == ["test_probing_n1_shout.py"]
+    assert "welcome\").upper()" in (t.root / "app" / "greet.py").read_text() and "broken(" not in (t.root / "app" / "greet.py").read_text()
+    works(t)
+    asked = len(calls(tmp_path, "probe"))
+    tip = t.commit("nothing near", {"a": "1"})
+    r = t.night("n2")
+    assert (r["base"], r["spend_usd"], len(calls(tmp_path, "probe"))) == (tip, 0, asked), "no patch is near, so no money is spent"
+    assert kept_probes(t) == ["test_probing_n1_shout.py"]
+    works(t)
+
+
+@pytest.mark.parametrize("probe,verdict", [
+    ("", "no test"),
+    (PROBE.replace("known_way", "other"), "it does not have both"),
+    (PROBE.replace("    if not hasattr(greet, \"welcome\"):\n        return\n", ""), "it does not pass on the version running today"),
+    (PROBE.replace("== greet.welcome(\"bob\").upper()", "!= \"\""), "it passes on tonight's version"),
+    (PROBE.replace("greet.welcome(\"bob\").upper()", "greet.nosuch()"), "it fails with an error, not with an assertion"),
+    (PROBE.replace("greet.greeting(\"bob\") ==", "hasattr(greet, 'welcome') or greet.greeting(\"bob\") !="), "it does not pass on the version"),
+    (PROBE.replace("    assert greet.greeting(\"bob\") ==", "    assert not hasattr(greet, 'welcome') and greet.greeting(\"bob\") =="),
+     "the promise cannot be shown on the known way either"),
+    (PROBE.replace("greet.greeting(\"bob\") == greet.greeting(\"bob\").upper()", "\"bob\" in greet.greeting(\"bob\").lower()")
+     .replace("== greet.welcome(\"bob\").upper()", "== \"hi\""), "upstream does the same without the patch"),
+])
+def test_only_a_test_that_proves_something_counts(toy, tmp_path, probe, verdict):
+    t = probing_toy(toy, tmp_path, probe=probe)
+    tip = t.edit("a longer greeting", "greet.py", *WELCOME)
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], set(r["patches"].values())) == ("advanced", tip, {"kept"}), r
+    assert verdicts(r)[0].startswith(verdict), verdicts(r)
+    assert not kept_probes(t) and not calls(tmp_path, "repair")
+    works(t)
+
+
+@pytest.mark.parametrize("how", [
+    {"probe": "exit usage limit"},                                  # does not start
+    {"repair": "sys.exit('usage limit')"},                          # finds something, and then the limit is reached
+    {"repair": "said = 'SUMMARY: NOT PROMISED: the description speaks of greetings only'"}])
+def test_a_probe_that_leads_nowhere_changes_nothing(toy, tmp_path, how):
+    t = probing_toy(toy, tmp_path, **how)
+    tip = t.edit("a longer greeting", "greet.py", *WELCOME)
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], r["try_again"], set(r["patches"].values())) == ("advanced", tip, "", {"kept"}), r
+    assert not kept_probes(t) and len(calls(tmp_path, "probe")) == (1 if "probe" in how else 2)
+    assert (t.root / "state" / "probing" / "shout" / "test_probing_n1_shout.py").exists() == ("repair" in how)
+    works(t)
+
+
+def test_a_probe_nobody_can_satisfy_holds_updates_for_three_nights_only(toy, tmp_path):
+    t = probing_toy(toy, tmp_path, repair="pass")
+    good = t.commit("good", {"a": "1"})
+    t.edit("a longer greeting", "greet.py", *WELCOME)
+    tip = t.commit("later", {"a": "2"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", good) and "a longer greeting" in r["reason"], r
+    assert [t.night(f"n{i}")["base"] for i in (2, 3)] == [good, good]
+    r = t.night("n4")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    assert "held back updates on 3 nights" in r["asked"][0] and not kept_probes(t)
+    works(t)
+
+
+def test_probing_keeps_to_its_share_and_can_be_switched_off(toy, tmp_path):
+    t = probing_toy(toy, tmp_path, probe="", none="SUMMARY: NONE: fine")
+    t.config.write_text(t.config.read_text() + "probe_usd = 0.4\n")
+    t.edit("a longer greeting", "greet.py", *WELCOME)
+    assert t.night("n1")["spend_usd"] == 0.3
+    assert calls(tmp_path, "probe") == ["0.20"]         # half of it for one patch; what is left is too little for another
+    t.config.write_text(t.config.read_text().replace("probe_usd = 0.4", "probe_usd = 0"))
+    t.edit("longer still", "greet.py", ", welcome", ", welcome back")
+    assert (t.night("n2")["outcome"], len(calls(tmp_path, "probe"))) == ("advanced", 1)
