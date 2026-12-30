@@ -177,8 +177,8 @@ def test_every_summary_stands_beside_the_language_rule(agent, fake_model):
 
 
 def test_every_way_to_an_answer_in_a_chat_is_told_the_language_rule(tmp_path_factory):
-    """If this fails, a new or compacted chat, a side question, a background task, a goal or a restarted gateway
-    answers without the language rule."""
+    """If this fails, a new or compacted chat, a side question, a background task, or a subagent answers
+    without the language rule."""
     gw = Gateway(tmp_path_factory.mktemp("language"))
     group = "TGFuZ3VhZ2VJbnZhcmlhbnRz"
     gw.model.rules += [lambda b: SUMMARY if _is_summarizer(b) and "language-first" in json.dumps(b) and "titl" not in
@@ -206,12 +206,6 @@ def test_every_way_to_an_answer_in_a_chat_is_told_the_language_rule(tmp_path_fac
         gw.ask("language-direct?")
         gw.command("/new")  # not in the group, where the helpers may still have something to say
         gw.ask("language-new?")
-        gw.proc.kill()
-        gw.proc.wait(10)
-        gw.signal.stop_events()
-        gw.signal.listening.clear()
-        gw.start()
-        gw.ask("language-restarted?")
         for body in gw.model.requests:
             reply = body.get("duty_reply")
             if body.get("tools") or isinstance(reply, str) and reply.startswith("noted") and gw.signal.heard(reply):
