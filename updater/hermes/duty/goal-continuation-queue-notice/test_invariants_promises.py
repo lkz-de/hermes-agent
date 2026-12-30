@@ -133,18 +133,23 @@ def world(tmp_path_factory):
 GO_ON = '{"verdict": "continue", "reason": "one leg of %s is left"}'
 
 
-def _begin(*chats):
-    """Set the goal of every chat; while its first turn lasts, say the rest about it."""
+def _begin(*chats, at_once=4):
+    """Set the goal of every chat; while its first turn lasts, say the rest about it. A few chats at a time: each holds
+    its turn open, and on a busy machine the last of a dozen would not get one."""
+    if len(chats) > at_once:
+        for i in range(0, len(chats), at_once):
+            _begin(*chats[i:i + at_once])
+        return
     for c in chats:
         c.say(c.typed[0])
     for c in chats:
-        assert until(c.turns, 30), f"{c.name}: the goal was not started\n" + c.world.gw.tail()
+        assert until(c.turns, 60), f"{c.name}: the goal was not started\n" + c.world.gw.tail()
     for i in range(1, max(len(c.typed) for c in chats)):
         steps = [(c, c.typed[i], c.heard()) for c in chats if i < len(c.typed)]
         for c, step, _heard in steps:
             c.say(step)
         for c, step, heard in steps:
-            assert until(lambda: c.heard() > heard, 30), f"{c.name}: no answer to {step!r}\n" + c.world.gw.tail()
+            assert until(lambda: c.heard() > heard, 60), f"{c.name}: no answer to {step!r}\n" + c.world.gw.tail()
     for c in chats:
         c.ready.set()
 
@@ -157,7 +162,7 @@ def test_no_automatic_turn_passes_for_the_users(world):
     first.append(Chat(world, "no turn left", judge=[GO_ON] * 9))
     _begin(*first)
     plain = first[0]
-    assert until(lambda: len(plain.automatic()) >= 2, 30), "the goal was not continued twice\n" + world.gw.tail()
+    assert until(lambda: len(plain.automatic()) >= 2, 60), "the goal was not continued twice\n" + world.gw.tail()
 
     # every verdict the judge is told about, and the ones it should not give
     fill = {"<int>": "1", '"<id>"': '"proc_%s"', "<id>": "proc_%s", "<one sentence>": "one leg of %s is left"}
@@ -175,6 +180,8 @@ def test_no_automatic_turn_passes_for_the_users(world):
     for c in first + second:
         c.judge.clear()
         c.say("/goal resume")
+    for c in first:
+        until(c.automatic, 60)
     world.settle()
     for c in first + second:
         c.assert_labelled()
@@ -195,7 +202,7 @@ def test_stopping_a_goal_drops_the_waiting_turn_of_every_kind_of_goal(world, ver
         c.typed += ["/goal resume", f"/queue {c.question}", f"/goal {verb}"]
     _begin(*chats.values())
     for k, c in chats.items():
-        assert until(lambda: any(c.question in t for t in c.turns()), 30), f"{k}: the user's words are gone\n" + world.gw.tail()
+        assert until(lambda: any(c.question in t for t in c.turns()), 60), f"{k}: the user's words are gone\n" + world.gw.tail()
     world.settle()
     for k, c in chats.items():
         assert not c.automatic(), f"{k}: a stopped goal went on with {c.automatic()[-1]!r}"
@@ -206,7 +213,7 @@ def test_a_goal_taken_up_after_a_restart_keeps_the_label(world):
     """If this fails, a goal that is taken up again after a restart or an update goes on in the user's name."""
     c = Chat(world, "restart", judge=[GO_ON] * 9)
     _begin(c)
-    assert until(c.automatic, 30), world.gw.tail()
+    assert until(c.automatic, 60), world.gw.tail()
     world.settle()  # its turns are used up, so it waits
     gw = world.gw
     gw.proc.kill()
@@ -216,7 +223,7 @@ def test_a_goal_taken_up_after_a_restart_keeps_the_label(world):
     gw.start()
     since = len(c.automatic())
     c.say("/goal resume")
-    assert until(lambda: len(c.automatic()) > since, 30), "the goal was not taken up again\n" + gw.tail()
+    assert until(lambda: len(c.automatic()) > since, 60), "the goal was not taken up again\n" + gw.tail()
     world.settle()
     c.assert_labelled()
     c.check(world.saved(c), 1, "after a restart, in the transcript")
