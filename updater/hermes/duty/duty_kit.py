@@ -106,9 +106,11 @@ class _Server:
 
 
 class FakeModel(_Server):
-    """OpenAI-compatible endpoint. ``rules`` maps a request to a reply: text, or ``{"tool": name, "args": {}}``."""
+    """OpenAI-compatible endpoint. ``rules`` maps a request to a reply: text, ``{"tool": name, "args": {}}``,
+    or a list of such tool calls for one turn. ``counts`` tells how many tokens a request had."""
 
     def __init__(self):
+        self.counts = lambda body: 10
         self.requests, self.rules = [], []
         model = self
 
@@ -124,13 +126,16 @@ class FakeModel(_Server):
                              f"noted {len(model.requests)}.")
                 body["duty_reply"] = reply
                 message = {"role": "assistant", "content": reply}
-                if isinstance(reply, dict):
+                calls = [reply] if isinstance(reply, dict) else reply if isinstance(reply, list) else []
+                if calls:
                     message = {"role": "assistant", "content": None, "tool_calls": [{
-                        "index": 0, "id": f"call_{len(model.requests)}", "type": "function",
-                        "function": {"name": reply["tool"], "arguments": json.dumps(reply["args"])}}]}
-                finish = "tool_calls" if isinstance(reply, dict) else "stop"
+                        "index": i, "id": f"call_{len(model.requests)}" + (f"_{i}" if i else ""), "type": "function",
+                        "function": {"name": call["tool"], "arguments": json.dumps(call["args"])}}
+                        for i, call in enumerate(calls)]}
+                finish = "tool_calls" if calls else "stop"
                 base = {"id": "c1", "created": int(time.time()), "model": body.get("model") or "fake-model"}
-                usage = {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}
+                tokens = model.counts(body)
+                usage = {"prompt_tokens": tokens, "completion_tokens": 3, "total_tokens": tokens + 3}
                 if not body.get("stream"):
                     return self._send({**base, "object": "chat.completion", "usage": usage, "choices": [
                         {"index": 0, "finish_reason": finish, "message": message}]})
@@ -244,12 +249,13 @@ class FakeSignal(_Server):
 
 
 class Gateway:
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, **config):
+        """*config*: sections of config.yaml that differ from the ones in ``start``."""
         self.base, self.home = base, base / "hermes-home"
         self.home.mkdir()
         (base / "home").mkdir()
         self.model, self.signal, self.log = FakeModel(), FakeSignal(), base / "gateway.log"
-        self.proc = None
+        self.proc, self.config = None, config
 
     def ask(self, text, *, group=None, timeout=45.0, **kw):
         """Send *text* (unique per test); return the model request it caused, once its answer is in the chat."""
@@ -274,13 +280,14 @@ class Gateway:
         return str(self.signal.sent[sent].get("message") or "")
 
     def start(self):
-        write_config(self.home, self.model.url, platforms={"signal": {"enabled": True, "extra": {
-            "http_url": self.signal.url, "account": BOT, "require_mention": True,
-            "allow_admin_from": [ALICE], "group_allow_admin_from": [ALICE]}}},
-                     display={"busy_input_mode": "queue"},  # a quick next message waits for its turn
-                     approvals={"destructive_slash_confirm": False},  # /new does not ask back
-                     compression={"protect_first_n": 0, "protect_last_n": 2},  # a short chat can be compacted
-                     tools={"tool_search": {"enabled": "off"}})  # every tool callable by its own name
+        write_config(self.home, self.model.url, **{**dict(
+            platforms={"signal": {"enabled": True, "extra": {
+                "http_url": self.signal.url, "account": BOT, "require_mention": True,
+                "allow_admin_from": [ALICE], "group_allow_admin_from": [ALICE]}}},
+            display={"busy_input_mode": "queue"},  # a quick next message waits for its turn
+            approvals={"destructive_slash_confirm": False},  # /new does not ask back
+            compression={"protect_first_n": 0, "protect_last_n": 2},  # a short chat can be compacted
+            tools={"tool_search": {"enabled": "off"}}), **self.config})  # every tool callable by its own name
         env = clean_env(self.base)
         env.update(SIGNAL_GROUP_ALLOWED_USERS="*", SIGNAL_ALLOWED_USERS="*", GATEWAY_ALLOW_ALL_USERS="true",
                    SIGNAL_HOME_CHANNEL=ALICE)
