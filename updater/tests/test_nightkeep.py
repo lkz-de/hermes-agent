@@ -673,6 +673,60 @@ def test_only_the_entry_in_use_is_excused_in_a_json_file(tmp_path):
     assert [bool(f) for f in found] == [False, True, True], found
 
 
+@pytest.mark.parametrize("new, found, live", [
+    ({"_note": "reworded", "jobs": [{"id": "a", "n": 1}, {"id": "b", "n": 1}]}, False, False),
+    ({"_note": "", "jobs": [{"id": "a", "n": 1}, {"id": "b", "n": 1}]}, True, False),
+    ({"_note": "x", "jobs": [{"id": "a", "n": 1}]}, True, False),            # one job done: ordinary when live, not in a rehearsal
+    ({"_note": "x", "jobs": []}, True, True),
+    ({"_note": "x", "jobs": [{"id": "a"}, {"id": "b", "n": 1}]}, True, True)])
+def test_a_finished_job_may_leave_its_list_while_live(tmp_path, new, found, live):
+    from nightkeep.data import compare, serious
+    for d, doc in (("a", {"_note": "x", "jobs": [{"id": "a", "n": 1}, {"id": "b", "n": 1}]}), ("b", new)):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "jobs.json").write_text(json.dumps(doc))
+    lost = compare(tmp_path / "a", tmp_path / "b", [], [])
+    assert (bool(lost), bool(serious(lost))) == (found, live), lost
+
+
+@pytest.mark.parametrize("change, found", [
+    ("create table texts (h text primary key, body); insert into texts select 'h' || id, note from chat; alter table chat"
+     " add column note_h; update chat set note_h = 'h' || id, note = null", False),
+    ("create table texts (h text primary key, body); insert into texts select 'h' || id, 'gone' from chat; alter table chat"
+     " add column note_h; update chat set note_h = 'h' || id, note = null", True),
+    ("insert into lists values ('v2', 'new'); update chat set list = 'v2'; delete from lists where h = 'v1'", False),
+    ("delete from lists where h = 'v1'", True),
+    ("delete from lists where h = 'v1'; update chat set list = null", True)])
+def test_shared_texts_may_move_behind_a_pointer(tmp_path, change, found):
+    from nightkeep.data import compare_db, Use
+    use = Use()
+    for name, more in (("old", ""), ("used", "update chat set uses = 9"), ("new", change)):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript("create table chat (id integer primary key, uses, note, list); create table lists (h text primary key, body);"
+                         "insert into lists values ('v1', 'old'), ('v0', 'other');"
+                         f"insert into chat values (1, 1, 'long text', 'v1'), (2, 1, 'another', 'v1'); {more}")
+        db.close()
+    compare_db(tmp_path / "old", tmp_path / "used", [], use)
+    use.learn = False
+    lost = compare_db(tmp_path / "old", tmp_path / "new", [], use)
+    assert bool(lost) == found, lost
+
+
+def test_a_damaged_database_is_let_go(tmp_path):
+    """Hermes refuses to start while another process still holds its deleted files."""
+    from nightkeep.data import compare_db
+    for name in "ab":
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript("create table n (id integer primary key, body)")
+        db.executemany("insert into n values (?, ?)", [(i, "x" * 500) for i in range(200)])
+        db.commit()
+        db.close()
+    with open(tmp_path / "b", "r+b") as f:
+        f.truncate(5000)
+    keep = compare_db(tmp_path / "a", tmp_path / "b", [])
+    held = [os.readlink(f"/proc/self/fd/{f}") for f in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{f}")]
+    assert keep and not [h for h in held if h.startswith(str(tmp_path))]
+
+
 def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):
     t = toy()
     t.commit("one", {"a": "1"})

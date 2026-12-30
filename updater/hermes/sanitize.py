@@ -66,7 +66,7 @@ def blank(v, key=""):
     if isinstance(v, list):
         return [blank(x, key) for x in v]
     if isinstance(v, str) and re.search(r"token|secret|key|password|credential", key, re.I):
-        return "rehearsal-" + "x" * min(len(v), 40)
+        return v if v.startswith("rehearsal-") else "rehearsal-" + "x" * min(len(v), 40)
     return v
 
 

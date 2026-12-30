@@ -10,7 +10,9 @@ url = "https://github.com/NousResearch/hermes-agent"
 branch = "main"
 
 [commands]
-setup = "UV_PYTHON=3.14 uv sync -q --frozen --group dev --group test --extra messaging"
+# upstream moves its Python limits now and then; if 3.14 is refused, uv picks one that fits
+setup = '''UV_PYTHON=3.14 uv sync -q --frozen --group dev --group test --extra messaging || \
+ uv sync -q --frozen --group dev --group test --extra messaging'''
 lint = '''.venv/bin/ruff check --isolated -q --select F821,F822,F823 --output-format concise --exclude .nk . ; \
 .venv/bin/ty check --ignore all --error unresolved-reference --error unresolved-import --error unknown-argument \
  --error missing-argument --error too-many-positional-arguments --output-format concise \
@@ -33,7 +35,8 @@ duty_test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASH
 copy_exclude = ["logs", "cache", "audio_cache", "image_cache", "installs", "runtime", "backups", "node_modules",
                 "*.lock", "*.sock", "*.pid", "checkpoints"]
 
-guard_files = ["auth*.json", "config.yaml", ".env", "cron/jobs.json", "memories/*", "SOUL.md", "sessions/*", "pairing/*"]
+guard_files = ["auth*.json", "config.yaml", ".env", "cron/jobs.json", "memories/*", "SOUL.md", "sessions/*", "pairing/*",
+               "platforms/pairing/*approved*"]
 
 [limits]
 start_timeout = 90

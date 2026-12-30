@@ -49,6 +49,7 @@ class Use:
 
 
 GROWS = re.compile(r"((^|[_./])(last|updated|modified|seen|accessed|touched|heartbeat)(_|$)[a-z_]*|(_|^)(count|total)s?)$", re.I)
+REMARK = re.compile(r"/(_[^/]*|\$schema|//[^/]*)$")            # "_README", "_comment": the program's own note to a reader
 IDENTITY = re.compile(r"(id|key|path|token|secret|password|url)$", re.I)
 
 
@@ -121,6 +122,7 @@ def _columns(c, schema: str, table: str):
 def compare_db(old: Path, new: Path, ignore: list[str], use: Use | None = None) -> dict[str, int]:
     """What the rows of `old` lost on the way to `new`: {'table: lost': n, 'table.column: changed': n}."""
     found: dict[str, int] = {}
+    c = None
     try:
         c = sqlite3.connect(f"file:{new}?mode=ro", uri=True, timeout=30)
         c.text_factory = bytes
@@ -156,9 +158,11 @@ def compare_db(old: Path, new: Path, ignore: list[str], use: Use | None = None) 
                 more = _dangling(c, "main", t) - _dangling(c, "old", t)
                 if more > 0:
                     found[f"{t}: points nowhere"] = more
-        c.close()
     except sqlite3.Error as e:
         found[f"database: unreadable ({e})"] = 1
+    finally:
+        if c:
+            c.close()       # an open file would keep some services from starting after the database is put back
     return found
 
 
@@ -186,7 +190,7 @@ def _rows_lost(c, t: str, n: str, before: dict, after: dict, ignore: list[str]) 
     row = f"o.{_q(k0)}" if len(key) == 1 else "''"
     entry = f"{_s(t)} || " + " || ".join(f"'|' || quote(o.{_q(a)})" for a, _ in pairs)
     lost = c.execute(f"select count(*) {join} where n.{_q(y0)} is null and o.{_q(k0)} is not null").fetchone()[0]
-    if lost:
+    if lost and not (len(pairs) == 1 and _let_go(c, t, k0, n, y0, before, after)):
         found[f"{t}: lost"] = lost
     for i in range(0, len(common), 50):
         part = common[i:i + 50]                             # the + keeps SQLite from taking '007' for 7
@@ -206,11 +210,57 @@ def _rows_lost(c, t: str, n: str, before: dict, after: dict, ignore: list[str]) 
                 renamed.update(to)
             if not to and not (len(key) == 1 and _elsewhere(c, t, k0, x, before, after)):
                 found[f"{t}.{x}: column gone"] = rows
+    for x in cols:
+        hits = found.get(f"{t}.{x}: changed") or found.get(f"{t}.{x}: column gone")
+        if hits and x not in key:
+            moved, other = _by_pointer(c, x, x in now, here, k0, fresh, before, after)
+            if moved and x in now and hits > moved:
+                found[f"{t}.{x}: changed"] = hits - moved
+            elif moved and not other:
+                found.pop(f"{t}.{x}: changed", None), found.pop(f"{t}.{x}: column gone", None)
     for y in fresh:
         if (_closing(y, HIDING) or y.lower() in SHOWING) and y not in renamed and not _closing(t) and lost < rows \
                 and not c.execute(f"select 1 {here} and not nk_shuts({_s(y)}, n.{_q(y)}) limit 1").fetchone():
             found[f"{t}.{y}: hides every row"] = rows
     return found
+
+
+def _by_pointer(c, x: str, stays: bool, here: str, k0: str, fresh: list[str], before: dict, after: dict) -> tuple[int, int]:
+    """(rows, rows without) whose value of `x` now stands in a new table, and a new column of the row leads to it."""
+    left = f"{here} and o.{_q(x)} is not null and o.{_q(x)} <> ''" + (f" and (n.{_q(x)} is null or n.{_q(x)} = '')" if stays else "")
+    for y in fresh:
+        some = c.execute(f"select o.{_q(x)}, n.{_q(y)} {left} and n.{_q(y)} is not null limit 1").fetchone()
+        for m in after if some else ():
+            if m not in before:
+                cols = _columns(c, "main", m)[0]
+                for v, k in ((v, k) for v in cols for k in cols if v != k):
+                    if c.execute(f"select 1 from main.{_q(m)} where {_q(v)} = ? and {_q(k)} = ? limit 1", some).fetchone():
+                        there = f"exists (select 1 from main.{_q(m)} r where r.{_q(k)} = n.{_q(y)} and r.{_q(v)} = o.{_q(x)})"
+                        good, bad = c.execute(f"select coalesce(sum({there}), 0), coalesce(sum(not {there}), 0) {left}").fetchone()
+                        return good, bad
+    return 0, 0
+
+
+def _let_go(c, t: str, k: str, n: str, y: str, before: dict, after: dict) -> bool:
+    """Were the missing rows there only for rows that now point to another row of the same table?
+    Whether that new pointer is a loss is judged where it stands."""
+    gone = f"select {_q(k)} from old.{_q(t)} except select {_q(y)} from main.{_q(n)}"
+    one = c.execute(gone + " limit 1").fetchone()[0]
+    for r in before:
+        if r == t or r not in after:
+            continue
+        cols, key = _columns(c, "old", r)
+        now = _columns(c, "main", r)[0]
+        if len(key) != 1 or key[0] not in now:
+            continue
+        for z in (z for z in cols if z in now and z not in key):
+            if c.execute(f"select 1 from old.{_q(r)} where {_q(z)} = ? limit 1", (one,)).fetchone():
+                users = f"from old.{_q(r)} o left join main.{_q(r)} u on u.{_q(key[0])} = o.{_q(key[0])} where o.{_q(z)}"
+                if not c.execute(f"{gone} except select {_q(z)} from old.{_q(r)} limit 1").fetchone() \
+                        and not c.execute(f"select 1 {users} in ({gone}) and (u.{_q(z)} is null or not exists "
+                                          f"(select 1 from main.{_q(n)} m where m.{_q(y)} = u.{_q(z)})) limit 1").fetchone():
+                    return True
+    return False
 
 
 def _grew(c, n: str, before: dict) -> bool:
@@ -303,7 +353,8 @@ def _json_lost(old, new) -> dict[str, str]:
     """{path: gone or changed}. A text in a list may take another place in it."""
     a, b = _paths(old), _paths(new)
     texts = {(p.rpartition("[")[0], v) for p, v in b.items() if p.endswith("]") and isinstance(v, str)}
-    lost = [p for p, v in a.items() if not (p.endswith("]") and isinstance(v, str) and (p.rpartition("[")[0], v) in texts)
+    lost = [p for p, v in a.items() if not (REMARK.search(p) and b.get(p) not in EMPTY)
+            and not (p.endswith("]") and isinstance(v, str) and (p.rpartition("[")[0], v) in texts)
             and _value_lost(v, b.get(p), p)]
     entries: dict[str, set] = {}
     for p in a:
@@ -315,7 +366,14 @@ def _json_lost(old, new) -> dict[str, str]:
         if p not in a and _shuts(field, v) and e in (all_ := entries.get(e.rpartition("[")[0], ())) \
                 and all(_shuts(field, b.get(f"{x}/{field}")) for x in all_):
             lost.append(p)
-    return {p: "changed" if p in b else "gone" for p in lost}
+    # a finished one-time job leaves its list: one whole entry, or a minority of them
+    kept = {e for p in b for e in [p.rpartition("/")[0]]}
+    left = {}
+    for lst, those in entries.items():
+        away = {e for e in those if e not in kept}
+        if (len(away) == 1 or 2 * len(away) < len(those)) and any(p == lst or p.startswith(lst + "[") for p in b):
+            left.update(dict.fromkeys(away))
+    return {p: "changed" if p in b else "entry left" if any(p.startswith(e + "/") for e in left) else "gone" for p in lost}
 
 
 def _norm(x):
@@ -466,7 +524,8 @@ def harm(found: dict[str, int], normal: dict[str, int]) -> dict[str, int]:
 
 
 def serious(lost: dict[str, int]) -> dict[str, int]:
-    """What a running service cannot do to its data by ordinary use. (Changed values are; a refreshed login is.)"""
+    """What a running service does not do to its data by ordinary use. Not here: changed values, a refreshed login, an
+    entry that left its list."""
     ends = (": lost", ": table gone", ": column gone", ": gone", ": file gone", ": emptied", ": overwritten", ": damaged",
             ": no longer valid JSON", ": went back", ": points nowhere", ": hides every row")
     return {k: n for k, n in lost.items() if k.endswith(ends) or "malformed" in k or "not a database" in k}
