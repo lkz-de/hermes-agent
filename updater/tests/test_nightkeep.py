@@ -745,6 +745,38 @@ def test_a_program_that_stores_its_folder_finds_it_in_a_trial(toy):
     works(t)
 
 
+def test_downloads_are_linked_and_everything_else_is_copied(tmp_path):
+    from nightkeep.data import copy
+    for name in ("tools/node/bin", "notes/tools"):
+        (tmp_path / "live" / name).mkdir(parents=True)
+        (tmp_path / "live" / name / "f").write_text("x")
+    copy(tmp_path / "live", tmp_path / "copy", [], ["tools/*"])
+    same = [os.path.samefile(tmp_path / "live" / n / "f", tmp_path / "copy" / n / "f") for n in ("tools/node/bin", "notes/tools")]
+    assert same == [True, False]
+
+
+def test_a_trial_ends_with_the_updater(tmp_path):
+    import signal
+    import subprocess
+    import time
+    from nightkeep import inplace
+    for name in ("copy", "real"):
+        (tmp_path / name).mkdir()
+    helper = f"import subprocess, sys, time; p = subprocess.Popen([sys.executable, {inplace.__file__!r}, {str(tmp_path / 'copy')!r}, " \
+             f"{str(tmp_path / 'real')!r}, 'sleep', '60'], start_new_session=True); print(p.pid, flush=True); time.sleep(60)"
+    p = subprocess.Popen([sys.executable, "-c", helper], stdout=subprocess.PIPE, text=True)
+    trial = int(p.stdout.readline())
+    time.sleep(1)
+    if not os.path.exists(f"/proc/{trial}/cmdline") or b"sleep" not in Path(f"/proc/{trial}/cmdline").read_bytes():
+        p.kill()
+        pytest.skip("this system does not allow private mounts")
+    p.send_signal(signal.SIGKILL)
+    p.wait()
+    time.sleep(1)
+    state = Path(f"/proc/{trial}/stat")
+    assert not state.exists() or ") Z" in state.read_text()
+
+
 def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):
     t = toy()
     t.commit("one", {"a": "1"})

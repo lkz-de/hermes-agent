@@ -233,7 +233,7 @@ class Checks:
         with self.copy_lock:
             before = base / "before"
             if not self.frozen:
-                data.copy(self.cfg.data, before, self.cfg.copy_exclude)
+                data.copy(self.cfg.data, before, self.cfg.copy_exclude, self.cfg.copy_link)
                 if self.cfg.sanitize:
                     r = run(self.cfg.sanitize, env=self.cfg.env(NK_DATA=before, NK_PORT=self.cfg.port), timeout=120)
                     if not r.ok:
@@ -243,7 +243,8 @@ class Checks:
             return before
         folder = base / name
         shutil.rmtree(folder, ignore_errors=True)
-        shutil.copytree(before, folder, symlinks=True)
+        shutil.copytree(before, folder, symlinks=True, copy_function=lambda a, b: (
+            data.link_or_copy if data.skipped(Path(a).relative_to(before), self.cfg.copy_link) else shutil.copy2)(a, b))
         if self.cfg.sanitize:       # the port differs when several rehearsals overlap
             run(self.cfg.sanitize, env=self.cfg.env(NK_DATA=folder, NK_PORT=self.port(name)), timeout=120)
         return folder

@@ -76,8 +76,17 @@ def skipped(rel: Path, exclude) -> bool:
     return any(fnmatch.fnmatch(str(rel), e) or fnmatch.fnmatch(rel.name, e) for e in exclude)
 
 
-def copy(src: Path, dst: Path, exclude: list[str]) -> None:
-    """A consistent copy: databases through SQLite's own backup, so a running service is fine."""
+def link_or_copy(src: Path, dst: Path) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def copy(src: Path, dst: Path, exclude: list[str], link: list[str] = ()) -> None:
+    """A consistent copy: databases through SQLite's own backup, so a running service is fine.
+
+    `link` names downloaded programs that nobody changes in place: they are linked and take no space."""
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True, mode=0o700)
@@ -88,6 +97,8 @@ def copy(src: Path, dst: Path, exclude: list[str]) -> None:
     for rel in files(src, exclude):
         if is_sqlite(src / rel):
             backup_db(src / rel, dst / rel)
+        elif skipped(rel, link):
+            link_or_copy(src / rel, dst / rel)
         else:
             shutil.copy2(src / rel, dst / rel)
 

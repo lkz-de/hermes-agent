@@ -743,7 +743,7 @@ class Engine:
         self.service_cmd("stop")
         crash_point("after_stop")
         if cfg.data:
-            data.copy(cfg.data, snap, cfg.copy_exclude)
+            data.copy(cfg.data, snap, cfg.copy_exclude, cfg.copy_link)
         crash_point("after_snapshot")
         self.state["switching"]["stage"] = "new"
         self.save()

@@ -37,6 +37,7 @@ class Config:
     guard_files: list[str] = field(default_factory=lambda: ["*"])   # files other than databases that must survive
     ignore_tables: list[str] = field(default_factory=list)      # "table", or "table.column" for values that may change
     copy_exclude: list[str] = field(default_factory=lambda: ["logs", "cache", "*.lock", "*.sock", "*.pid"])
+    copy_link: list[str] = field(default_factory=list)          # downloads nobody changes in place: linked, not copied
     # resolver
     resolver: str = ""              # reads a task on stdin, edits files in the current folder
     resolver_tries: int = 3

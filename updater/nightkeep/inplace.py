@@ -6,6 +6,7 @@ Leaves with code 97 before the command starts if the system does not allow it.
 """
 import ctypes
 import os
+import signal
 import sys
 
 NEWNS, NEWUSER, BIND, REC, PRIVATE = 0x20000, 0x10000000, 0x1000, 0x4000, 0x40000
@@ -29,6 +30,7 @@ def main(copy: str, real: str, *command: str) -> None:
         if not os.path.samestat(os.stat(copy), os.stat(real)):
             raise OSError("the copy did not take the place of the real folder")
         os.chdir(os.getcwd())
+        libc.prctl(1, signal.SIGTERM)           # stop the trial if the updater itself is killed
     except (OSError, AttributeError) as e:
         print(f"not in place: {e}", file=sys.stderr)
         raise SystemExit(97)

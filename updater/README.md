@@ -43,6 +43,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `[data] guard_files` | Files, besides SQLite databases, whose content must survive |
 | `ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
 | `copy_exclude` | Files not worth copying: logs, caches, locks |
+| `copy_link` | Large downloads that are never changed in place, such as `tools/*`: copies link to them and take no space |
 | `[limits] port` | First of about 60 free ports for rehearsals. Stay below 32768 |
 | `[limits] rehearse_seconds` | How long a finished release has to keep working on the data copy before it may go live. Default 600 |
 | `start_timeout`, `night_seconds` | How long a start and a whole night may take |
