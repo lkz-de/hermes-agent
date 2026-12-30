@@ -14,6 +14,8 @@ any other project you write one settings file.
    decides whether the edit is good.
 3. **Prove it.** The new version starts on a copy of your data and has to do its job there. The tests of your
    changes run, and so do lint checks and the "duty" tests that say what each change is for.
+   If all is well and upstream came near one of your changes, a model tries to write a test that shows a broken promise
+   (see "Probing").
 4. **Fall back** to the newest upstream commit that passes, if the newest one does not.
 5. **Switch**: stop, copy the data, move one symlink, start, probe.
 6. **Undo** if the live service does not answer. Rows written in the meantime are kept.
@@ -39,6 +41,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `test` | Run the test files named in `$NK_TESTS` |
 | `[tests] duty_dir, duty_test` | A folder `duty/<change name>/` of tests, and the command that runs the ones in `$NK_TESTS` |
 | `failed_line` | How a failed test looks in the output. The default fits pytest: `FAILED path::name` |
+| `assert_line` | How a failed check looks, as opposed to a test that crashed. The default fits pytest and Node |
 | `critical_tests` | Upstream test files that must stay green. Leave it empty unless you are sure of them |
 | `[data] guard_files` | Files, besides SQLite databases, whose content must survive |
 | `ignore_tables` | Tables, or `table.column`, that change by chance and should not raise an alarm |
@@ -49,6 +52,7 @@ Copy `hermes/nightkeep.toml` and change it. Paths are relative to the file. An u
 | `start_timeout`, `night_seconds` | How long a start and a whole night may take |
 | `[resolver] resolver` | Any command that reads a task on stdin and edits the current folder. `$NK_HOME/resolvers/claude.sh` uses Claude Code |
 | `night_usd` | The most the resolver may spend in one night, $3 unless you change it. A try that is cut off counts as the most it was allowed to spend |
+| `probe_usd`, `probe_seconds` | How much of `night_usd`, and how long, probing may take. Default $1.20, half of it for one change, and 600 seconds. `probe_usd = 0` switches it off |
 
 Commands run in bash. `test`, `lint`, `setup`, `rehearse_start` and `rehearse_probe` run in the new version's folder.
 Available everywhere: `$NK_HOME` (this folder), `$NK_ROOT` (your settings file's folder), `$NK_APP`, `$NK_LIVE_DATA` and
@@ -181,6 +185,23 @@ sudo systemctl daemon-reload && sudo systemctl enable --now nightkeep.timer
   later, at most six times a night, and `watch` follows once a try ends well. It counts as one night. Needs systemd 244
   or newer.
 - `Persistent=true` makes up for a night on which the machine was off.
+
+## Probing
+
+Upstream can merge cleanly, pass every test, and still break what a change of yours is for, for example with a new
+command that does the same job without passing the place you patched.
+
+- **When:** after all checks but the long last trial, and only for changes that share rare names or a file with what
+  upstream added. That choice needs no model. It needs a resolver and `duty_test`.
+- **What counts:** never the model's opinion, only its test. The test shows one promise twice: on the way that exists
+  today and on upstream's new way. All of it passes on the running version. On tonight's version only the new way
+  fails, twice, at an assertion. Without your change the known way fails too, or the new way passes.
+- **Then** the change is repaired as after any failed test. The test joins your duty tests (in the release, not in your
+  own folder) and runs every night. The repairing model may answer that the promise was never made; then the test is
+  put aside in `state/probing/`, the version goes live, and the report says so.
+- **If the repair fails**, Nightkeep takes the newest version before the culprit. After three nights the test is put
+  aside, the update goes through, and you are told.
+- A usage limit, an error or an empty budget has the same effect as no probing.
 
 ## Limits
 

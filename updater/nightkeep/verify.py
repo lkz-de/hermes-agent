@@ -35,6 +35,7 @@ class Problem:
     text: str            # evidence, for people and for the resolver
     patch: str = ""      # whose patch has to change; empty = not ours
     key: str = ""
+    test: bytes = b""    # a test that a probe wrote, see probing.py
     after: float = 0     # it did its job first and stopped after this many seconds
 
 

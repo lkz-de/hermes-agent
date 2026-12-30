@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import data, resolver
+from . import data, probing, resolver
 from .config import Config
 from .repo import TRAILER, Repo
 from .util import Journal, Stop, lock, read_json, run, sweep, write_json
@@ -48,6 +48,10 @@ class Engine:
         self.alone: dict[tuple, Problem | None] = {}      # upstream commit and stay -> what is wrong with it by itself
         self.fair: bool | None = None                   # does plain upstream do the job at today's base?
         self.control_lock, self.measured = threading.Lock(), -1.0
+        self.probed: set[str] = set()                   # patches a model has looked at tonight
+        self.probe_spend, self.probe_off = 0.0, not (cfg.probe_usd and cfg.resolver and cfg.duty_test)
+        self.good: dict = {}                            # the finished version before a probe found something
+        self.tell: list[str] = []
         self.stay = 0.0                                 # how long plain upstream has to keep working to be cleared
 
     # -- set-up ------------------------------------------------------------
@@ -225,6 +229,7 @@ class Engine:
             if stuck >= self.cfg.ask_after_nights or self.state["held"] >= self.cfg.ask_after_waiting:
                 asked.append(f"{self.state['held']} nights without an update: {reason}")
                 outcome = "asked"
+            asked += self.tell
             cur = self.state["current"]
             report = {"night": self.night, "outcome": outcome, "reason": reason, "base": cur["base"],
                       "commit": cur["commit"], "patches": {n: self.patches.get(n, "kept") for n in self.state["original"]},
@@ -245,9 +250,11 @@ class Engine:
         if not steps:
             return "current", "upstream has nothing new"
         self.not_again(tip)
+        self.release_probes()
         try:
             tree = self.build(tip)
         except GiveUp as e:
+            self.count_probes(e)
             self.log("tip_rejected", reason=str(e))
             tree, tip = self.fall_back(steps, e)
             self.not_again(tip)
@@ -302,9 +309,9 @@ class Engine:
             shutil.copytree(old, path / ".nk" / "duty", dirs_exist_ok=True)
         tree = Tree(path, self.repo.sha("HEAD", path))
         self.log("stacked", target=target[:12], touched=touched or "nothing")
-        last = None
+        last, self.good = None, {}
         for attempt in range(self.cfg.resolver_tries + 1):
-            problems = self.verify(tree, target, set(touched), last_look=use_resolver)
+            problems = self.verify(tree, target, set(touched), use_resolver, use_resolver and attempt < self.cfg.resolver_tries)
             if not problems:
                 self.patches = touched
                 return tree
@@ -321,9 +328,24 @@ class Engine:
             if last == same and attempt > 1:
                 raise GiveUp(f"{problems[0].patch}: repair makes no progress ({problems[0].key})", problems)
             last = same
+            if any(p.kind == "probing" for p in problems):
+                self.good = {"commit": tree.commit, "touched": dict(touched), "solutions": dict(self.state.get("solutions", {})),
+                             "tests": {p.key: (path / p.key).read_bytes() for p in problems}}
             for name in dict.fromkeys(p.patch for p in problems):
-                self.repair(tree, target, name, [p for p in problems if p.patch == name])
+                try:
+                    self.repair(tree, target, name, [p for p in problems if p.patch == name])
+                    why = self.notes[-1] if "NOT PROMISED" in self.notes[-1] else ""
+                except GiveUp as e:         # the model or the money failed, which says nothing about the version
+                    if not self.good:
+                        raise
+                    why = str(e)
+                if why and self.good:
+                    self.drop_probes(path, touched, why)
+                    last = None
+                    break
                 touched[name] = "repaired"
+                for f, text in self.good.get("tests", {}).items():
+                    (path / f).write_bytes(text)        # the repair must meet the test, not the other way round
             tree = Tree(path, self.repo.sha("HEAD", path))
         raise GiveUp("not reached")
 
@@ -342,15 +364,17 @@ class Engine:
         return ("- You can run tests: ./.nk/test <test files>   (duty tests are in .nk/duty/<patch>/; they say what the "
                 "owner needs from the patch. Change one only if upstream changed an interface it uses.)\n")
 
-    def give_tools(self, path: Path) -> None:
+    def give_tools(self, path: Path, old: Path | None = None) -> None:
         """A test command inside the checkout, so that the resolver needs no other shell access."""
         nk = path / ".nk"
         nk.mkdir(exist_ok=True)
         q = "'" + "'\\''".join(self.cfg.test.split("'")) + "'"
         d = "'" + "'\\''".join((self.cfg.duty_test or self.cfg.test).split("'")) + "'"
         (nk / "test").write_text(
-            f"#!/bin/bash\ncd \"$(dirname \"$0\")/..\"; export NK_RELEASE=\"$PWD\" NK_TMP=\"$(mktemp -d)\" NK_ROOT={str(self.cfg.root)!r}\n"
-            f"case \"$*\" in *.nk/duty*) NK_TESTS=\"$*\" bash -c {d};; *) NK_TESTS=\"$*\" bash -c {q};; esac 2>&1 | tail -n 120\n")
+            "#!/bin/bash\ncd \"$(dirname \"$0\")/..\"\n" + (
+                f"if [ \"$1\" = --old ]; then shift; here=\"$PWD\"; cd '{old}'; trap 'rm -rf .nk/probing' EXIT\n"
+                "rm -rf .nk/probing; cp -r \"$here/.nk/probing\" .nk/; fi\n" if old else "") + f"export NK_RELEASE=\"$PWD\" NK_TMP=\"$(mktemp -d)\" NK_ROOT={str(self.cfg.root)!r}\n"
+            f"case \"$*\" in *.nk/duty*|*.nk/probing*) NK_TESTS=\"$*\" bash -c {d};; *) NK_TESTS=\"$*\" bash -c {q};; esac 2>&1 | tail -n 120\n")
         (nk / "test").chmod(0o755)
 
     def ask_model(self, path: Path, name: str, task: str, what: str) -> None:
@@ -412,7 +436,7 @@ class Engine:
             self.checks.prepare(self.pure)
         return self.pure
 
-    def verify(self, tree: Tree, target: str, touched: set[str], last_look: bool = False) -> list[Problem]:
+    def verify(self, tree: Tree, target: str, touched: set[str], last_look: bool = False, probe: bool = False) -> list[Problem]:
         c, repo = self.checks, self.repo
         stack = repo.stack(target, tree.commit)
         names = list(dict.fromkeys(n for n, _ in stack))
@@ -494,7 +518,10 @@ class Engine:
                     return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
                                     "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
                 self.notes.append(f"{n}: upstream seems to do this itself now")
-        # 7. everything is fine: now it has to stay fine for a while. Meanwhile, the many slower tests of the promises
+        # 7. everything is fine: does upstream break a promise in a way that no test knows?
+        if probe and (found := self.probe(tree, target, stack)):
+            return found
+        # 8. now it has to stay fine for a while. Meanwhile, the many slower tests of the promises
         if not last_look:
             return []
         stay = min(self.cfg.rehearse_seconds, max(60.0, self.deadline - time.time() - 300))
@@ -517,6 +544,108 @@ class Engine:
         if promises:
             self.log("promises_checked", patches=len(promises), broken=sorted({p.patch for p in found}) or "none")
         return found + trial
+
+    # -- promises that no test covers: see probing.py -----------------------------
+    def probe(self, tree: Tree, target: str, stack: list[tuple[str, str]]) -> list[Problem]:
+        """Have a model look at the patches that upstream came near to. An extra: whatever goes wrong here, the night goes on."""
+        cfg, cur = self.cfg, self.state["current"]
+        old, duty, safe = Tree(Path(cur["release"]), cur["commit"]), tree.path / ".nk" / "duty", cfg.state / "tmp" / "duty"
+        end = min(time.time() + cfg.probe_seconds, self.deadline - cfg.rehearse_seconds - 900)
+        if self.probe_off or end - time.time() < 120:
+            return []
+        found: list[Problem] = []
+        known = self.repo.untracked(tree.path)
+        shutil.rmtree(safe, ignore_errors=True)
+        try:
+            shutil.copytree(duty, safe) if duty.is_dir() else safe.mkdir(parents=True)
+        except OSError as e:        # nothing has been touched yet
+            self.log("probe_error", error=str(e))
+            return []
+        try:
+            near = probing.nearest(self.repo, self.checks, tree, stack, cur["base"], target)
+            self.log("near", patches={n.patch: round(n.score, 1) for n in near} or "none")
+            for n in near:
+                usd = min(cfg.probe_usd / 2, cfg.probe_usd - self.probe_spend, cfg.night_usd - self.spend - 1)    # 1: for a repair
+                if self.probe_off or usd < 0.15 or end - time.time() < 120:
+                    break
+                if n.patch not in self.probed:
+                    self.probed.add(n.patch)
+                    found += self.probe_one(old, tree, target, n, usd, end - time.time())
+        except Exception as e:
+            self.log("probe_error", error=f"{type(e).__name__}: {e}")
+        finally:
+            self.repo.git("reset", "-q", "--hard", tree.commit, cwd=tree.path)
+            for f in self.repo.untracked(tree.path) - known:
+                (tree.path / f).unlink(missing_ok=True)
+            shutil.rmtree(tree.path / ".nk" / "probing", ignore_errors=True)
+            shutil.rmtree(duty, ignore_errors=True)
+            shutil.copytree(safe, duty)
+        for p in found:         # from now on it runs every night, here and in every other version built from today's
+            for home in (old.path, tree.path):
+                (home / p.key).parent.mkdir(parents=True, exist_ok=True)
+                (home / p.key).write_bytes(p.test)
+        return found
+
+    def probe_one(self, old: Tree, tree: Tree, target: str, near: probing.Near, usd: float, seconds: float) -> list[Problem]:
+        folder = tree.path / ".nk" / "probing"
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(self.cfg.state / "tmp" / "duty", folder)
+        file = probing.file_name(folder / near.patch, self.night)
+        (folder / near.patch).mkdir(exist_ok=True)
+        self.give_tools(tree.path, old.path)
+        task = resolver.probe_task(self.repo, near.patch, self.state["original"][near.patch], near,
+                                   f".nk/probing/{near.patch}/{file}", self.state["current"]["base"], target)
+        r, cost, summary = resolver.call(self.cfg, tree.path, task, seconds, usd)
+        cost = cost or (usd if r.timed_out else 0)
+        self.spend, self.probe_spend = self.spend + cost, self.probe_spend + cost
+        self.probe_off = not r.ok and not cost              # it did not even start: do not ask again tonight
+        written = folder / near.patch / file
+        text = written.read_bytes() if written.is_file() else b""
+        self.repo.git("reset", "-q", "--hard", tree.commit, cwd=tree.path)
+        why, out = probing.judge(self.checks, old, tree, self.pure_tree(target), near.patch, file, text) if text else ("no test", "")
+        self.log("probed", patch=near.patch, ok=r.ok, usd=round(cost, 3), seconds=round(r.seconds), summary=summary[:600],
+                 verdict=why or "evidence", detail=out[-1500:])
+        if why:
+            return []
+        self.notes.append(f"{near.patch}: tonight's upstream breaks a promise that no test covered. {summary}")
+        return [Problem("probing", f"{resolver.DOUBT}\nWhat its author says: {summary}\n\n{out[-6000:]}", near.patch,
+                        f".nk/duty/{near.patch}/{file}", test=text)]
+
+    def drop_probes(self, path: Path, touched: dict[str, str], why: str) -> None:
+        """Go on with the version that was fine but for the probe. The test is put aside for the owner to look at."""
+        good, self.good, self.refused = self.good, {}, ""
+        self.repo.git("reset", "-q", "--hard", good["commit"], cwd=path)
+        touched.clear()
+        touched.update(good["touched"])
+        self.state["solutions"] = good["solutions"]
+        self.put_aside(good["tests"], [path, Path(self.state["current"]["release"])], why)
+
+    def put_aside(self, tests, homes: list[Path], why: str) -> None:
+        for f in tests:
+            to = self.cfg.state / "probing" / Path(f).relative_to(".nk/duty")
+            to.parent.mkdir(parents=True, exist_ok=True)
+            for home in homes:
+                if (home / f).is_file():
+                    shutil.move(home / f, to)
+            self.log("probe_put_aside", test=str(to), why=why)
+            self.notes.append(f"a test that found a broken promise was put aside: {to}. {why}")
+
+    def count_probes(self, e: GiveUp) -> None:
+        import re
+        for p in e.problems:
+            if m := re.search(r"duty/([^:]*probing_[^:]*)", p.key):
+                nights = self.state.setdefault("probing", {}).setdefault(m.group(1), [])
+                nights += [self.night] if self.night not in nights else []
+
+    def release_probes(self) -> None:
+        """A model wrote these tests and no person has read them, so none may hold up updates for long."""
+        for f, nights in list(self.state.get("probing", {}).items()):
+            if len(set(nights) - {self.night}) >= self.cfg.ask_after_nights:
+                del self.state["probing"][f]
+                self.probed.add(f.split("/")[0])        # or the same thing is found again at once
+                self.put_aside([f".nk/duty/{f}"], [Path(self.state["current"]["release"])], f"it held back updates on {len(nights)} nights")
+                self.tell.append(f"{self.notes[-1]} The update goes on without it. If the promise matters to you, copy the "
+                                 "test into your duty folder; it then decides like your own.")
 
     @staticmethod
     def duty_files(duty: Path, name: str) -> tuple[list[str], list[str]]:
