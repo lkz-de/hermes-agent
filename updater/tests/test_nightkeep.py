@@ -503,6 +503,49 @@ def test_a_schema_bump_goes_live(toy):
     works(t)
 
 
+@pytest.mark.parametrize("change, found", [
+    ("update t set chat = 'dm'", False),                                            # an empty field is filled in
+    ("update t set doc = '{\"a\": null, \"b\": 1}' where id = 1", False),
+    ("update t set at = '2026-10-14T00:00:00+00:00'", False),                       # the same moment, written differently
+    ("update t set at = '2026-10-14T00:00:01+00:00'", True),
+    ("update t set body = ''", True),
+    ("update t set body = null", True),
+    ("update t set body = substr(body, 1, 3)", True),
+    ("update t set code = '7'", True),                                              # 007 is not 7
+    ("update t set archived_at = 5", True),                                         # filled in, and the row is over
+    ("delete from t where id = 2", True),
+    ("alter table t rename column body to content", False),
+    ("alter table t add column content; alter table t drop column body", True),
+    ("alter table t add column content; update t set content = upper(body); alter table t drop column body", True),
+    ("alter table t rename to chats", False),
+    ("alter table t rename to chats; delete from chats where id = 2", True),
+    ("create table chats as select * from t; update chats set body = 'x'; drop table t", True),
+])
+def test_only_missing_information_counts_as_lost(tmp_path, change, found):
+    """The updater once refused 27 nights because empty fields had been filled in."""
+    from nightkeep.data import compare_db
+    for name, more in (("old", ""), ("new", change)):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript("create table t (id integer primary key, body, chat, doc, at, code, archived_at);"
+                         "insert into t values (1, 'hello', null, '{\"a\": null}', 1791936000, '007', null),"
+                         f"(2, 'world', '', '[]', 1791936000, '007', null); {more}")
+        db.close()
+    assert bool(compare_db(tmp_path / "old", tmp_path / "new", [])) == found
+
+
+def test_filling_in_empty_fields_goes_live(toy):
+    t = toy()
+    db = sqlite3.connect(t.root / "data" / "app.db")
+    db.executescript("create table chats (id integer primary key, origin); insert into chats values (1, null), (2, '')")
+    db.close()
+    tip = t.edit("backfill", "app.py", "import json,", "import sqlite3 as sq, sys as sy\n"
+                 "_c = sq.connect(sy.argv[1] + '/app.db'); _c.execute(\"update chats set origin = 'api'\"); _c.commit()\n"
+                 "import json,")
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    works(t)
+
+
 def test_locks_of_a_killed_git_do_not_stop_the_next_night(toy):
     t = toy()
     t.commit("one", {"a": "1"})

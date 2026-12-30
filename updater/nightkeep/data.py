@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 MAGIC = b"SQLite format 3\0"
@@ -14,6 +15,10 @@ JSON_LIMIT = 8_000_000
 # Where frameworks note which schema changes they made (knex, Django, Alembic, Rails, Prisma, Flyway, goose, ...).
 # These rows belong to the schema, not to the owner: carried into an older schema they would make the next update skip
 # a change that is not there.
+# An empty field that gets filled in has lost nothing, except where the filling itself says that the row is over.
+EMPTY = (None, "", b"", "{}", "[]", "null", '""')
+CLOSING = ("*delete*", "*archive*", "*ended*", "*end_reason*", "*expire*", "*revoke*", "*disable*", "*remove*", "*hidden*",
+           "*closed*", "*suspend*", "*cancel*", "*superseded*", "*pruned*", "*trash*", "*finished*")
 LEDGERS = ("*migration*", "alembic_version*", "*schema_version*", "*schema_history*", "*db_version*", "databasechangelog*")
 
 
@@ -94,7 +99,7 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
         if state not in (b"ok", "ok"):
             return {"database: damaged": 1}
         c.text_factory = str
-        c.create_function("nk_lost", 2, _value_lost, deterministic=True)
+        c.create_function("nk_lost", 3, _value_lost, deterministic=True)
         before, after = _tables(c, "old"), _tables(c, "main")
         for t, sql in before.items():
             if any(fnmatch.fnmatch(t, i) for i in ignore):
@@ -103,7 +108,8 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
             if not rows:
                 continue
             if t not in after:
-                found[f"{t}: table gone"] = rows
+                if not _table_moved(c, t, before, after, rows):
+                    found[f"{t}: table gone"] = rows
                 continue
             if any(fnmatch.fnmatch(t.lower(), i) for i in LEDGERS):
                 found.update(_ledger_back(c, t))
@@ -128,17 +134,38 @@ def compare_db(old: Path, new: Path, ignore: list[str]) -> dict[str, int]:
             for i in range(0, len(rest), 50):
                 part = rest[i:i + 50]
                 sums = ",".join(f"coalesce(sum(case when o.{_q(x)} is n.{_q(x)} then 0 "
-                                f"else nk_lost(o.{_q(x)}, n.{_q(x)}) end),0)" for x in part)
+                                f"else nk_lost(o.{_q(x)}, n.{_q(x)}, {int(_closing(x))}) end),0)" for x in part)
                 hit = c.execute(f"select {sums} {join} where n.{_q(key[0])} is not null").fetchone()
                 found.update({f"{t}.{x}: changed": n for x, n in zip(part, hit) if n})
             for x in cols:
                 if x not in now and c.execute(
-                        f"select 1 from old.{_q(t)} where {_q(x)} is not null limit 1").fetchone():
+                        f"select 1 from old.{_q(t)} where {_q(x)} is not null and {_q(x)} <> '' limit 1").fetchone() \
+                        and not any(_column_moved(c, x, y, join, key[0]) for y in now if y not in cols):
                     found[f"{t}.{x}: column gone"] = rows
         c.close()
     except sqlite3.Error as e:
         found[f"database: unreadable ({e})"] = 1
     return found
+
+
+def _closing(name: str) -> bool:
+    return any(fnmatch.fnmatch(name.lower(), i) for i in CLOSING)
+
+
+def _column_moved(c, x: str, y: str, join: str, key: str) -> bool:
+    """Did the values of the dropped column `x` go to the new column `y`, row by row?"""
+    return not c.execute(f"select 1 {join} where n.{_q(key)} is not null and o.{_q(x)} is not null and o.{_q(x)} <> '' "
+                         f"and o.{_q(x)} is not n.{_q(y)} limit 1").fetchone()
+
+
+def _table_moved(c, t: str, before: dict, after: dict, rows: int) -> bool:
+    """Is there a new table with every column and every row of the dropped one?"""
+    cols, _ = _columns(c, "old", t)
+    names = ",".join(map(_q, cols))
+    return any(set(cols) <= set(_columns(c, "main", n)[0])
+               and c.execute(f"select count(*) from main.{_q(n)}").fetchone()[0] >= rows
+               and not c.execute(f"select {names} from old.{_q(t)} except select {names} from main.{_q(n)} limit 1").fetchone()
+               for n in after if n not in before)
 
 
 def _ledger_back(c, t: str) -> dict[str, int]:
@@ -171,15 +198,54 @@ def _paths(value, at="") -> dict[str, str]:
     return {at: json.dumps(value)}
 
 
-def _value_lost(old, new) -> int:
-    """A stored JSON document that only gained fields has lost nothing."""
+def _number(x):
+    """The number or moment a value stands for, so that a new notation is not taken for a new value."""
+    if isinstance(x, (int, float)):
+        return float(x)
+    if not isinstance(x, str) or not 0 < len(x) <= 40 or not x[0].isdigit() and x[0] not in "+-.":
+        return None
+    try:
+        return float(x)
+    except ValueError:
+        pass
+    try:
+        t = datetime.fromisoformat(x)
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _plain(x: str) -> bool:
+    """Digits as text can be a name: 007 is not 7."""
+    try:
+        return float(x) is not None
+    except ValueError:
+        return False
+
+
+def _value_lost(old, new, closing=0) -> int:
+    """Is information gone? Filled in, written differently, or a JSON document that gained fields: no."""
+    if old in EMPTY:
+        return int(bool(closing) and new not in EMPTY)
+    a, b = _number(old), _number(new)
+    if type(old) is not type(new) or isinstance(old, str) and not (_plain(old) and _plain(new)):
+        if a is not None and b is not None and abs(a - b) < 1e-3:
+            return 0
     if not (isinstance(old, str) and isinstance(new, str) and old[:1] in ("{", "[") and new[:1] in ("{", "[")):
         return 1
     try:
         a, b = _paths(json.loads(old)), _paths(json.loads(new))
     except (ValueError, RecursionError):
         return 1
-    return int(any(b.get(p) != v and not (v in ("{}", "[]") and any(k.startswith(p) for k in b)) for p, v in a.items()))
+    return int(any(_leaf_lost(p, v, b) for p, v in a.items()))
+
+
+def _leaf_lost(p: str, v: str, after: dict[str, str]) -> bool:
+    if after.get(p) == v:
+        return False
+    if v in EMPTY:
+        return _closing(p.rsplit("/", 1)[-1]) and after.get(p) not in (None, *EMPTY)
+    return True
 
 
 def _overwritten(a: Path, b: Path) -> str:
@@ -218,11 +284,8 @@ def compare(old: Path, new: Path, exclude: list[str], ignore: list[str], guard=(
                 found[f"{rel}: no longer valid JSON"] = 1
                 continue
             for p, v in before.items():
-                if p not in after:
-                    if not any(k.startswith(p) for k in after):
-                        found[f"{rel} {p}: gone"] = 1
-                elif after[p] != v:
-                    found[f"{rel} {p}: changed"] = 1
+                if _leaf_lost(p, v, after):
+                    found[f"{rel} {p}: {'changed' if p in after else 'gone'}"] = 1
         elif a.stat().st_size and not b.stat().st_size:
             found[f"{rel}: emptied"] = 1
         else:
