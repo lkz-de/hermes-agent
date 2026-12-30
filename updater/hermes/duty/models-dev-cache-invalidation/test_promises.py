@@ -93,9 +93,17 @@ def _in_thread(home):
     return thread, answer
 
 
+def _joined(thread):
+    try:
+        thread.join(5)
+    except RuntimeError:  # it is listed a moment before it has started
+        return False
+    return True
+
+
 def _finish(before):
     for thread in set(threading.enumerate()) - before:
-        thread.join(5)
+        until(lambda: _joined(thread), 5)
 
 
 def test_switching_back_does_not_reread_the_cache_file(tmp_path):

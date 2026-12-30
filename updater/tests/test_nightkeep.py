@@ -587,6 +587,12 @@ def test_only_missing_information_counts_as_lost(tmp_path, change, found):
     ("create table t (id integer primary key, a, b default 'x'); insert into t (b) values ('y')", "alter table t drop column b", True),
     ("create table a (id integer primary key, v); create table b (id integer primary key, v); insert into a values (1, 5);"
      "insert into b values (1, 5)", "drop table a", True),                                                   # a chance twin
+    ("create table room (one integer primary key, max_events integer); insert into room values (1, 66)",
+     "update room set max_events = 130", False),                                                            # wider bounds
+    ("create table room (one integer primary key, max_events integer); insert into room values (1, 66)",
+     "update room set max_events = 5", True),
+    ("create table chat (id integer primary key, max_cost integer); insert into chat values (1, 66), (2, 66)",
+     "update chat set max_cost = 130", True),                                                               # not one row: someone's
 ])
 def test_a_rebuild_is_told_from_damage(tmp_path, setup, change, found):
     from nightkeep.data import compare_db

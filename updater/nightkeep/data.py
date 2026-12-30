@@ -49,6 +49,7 @@ class Use:
 
 
 GROWS = re.compile(r"((^|[_./])(last|updated|modified|seen|accessed|touched|heartbeat)(_|$)[a-z_]*|(_|^)(count|total)s?)$", re.I)
+LIMIT = re.compile(r"(^|_)(max|capacity|limit)(_|$)", re.I)      # room the program gives itself
 REMARK = re.compile(r"/(_[^/]*|\$schema|//[^/]*)$")            # "_README", "_comment": the program's own note to a reader
 IDENTITY = re.compile(r"(id|key|path|token|secret|password|url)$", re.I)
 
@@ -208,6 +209,11 @@ def _rows_lost(c, t: str, n: str, before: dict, after: dict, ignore: list[str]) 
         sums = ",".join(f"coalesce(sum(case when +o.{_q(x)} is +n.{_q(x)} collate binary then 0 "
                         f"else nk_lost(o.{_q(x)}, n.{_q(x)}, {_s(f'{t}.{x}')}, {row}, {entry}) end),0)" for x in part)
         found.update({f"{t}.{x}: changed": h for x, h in zip(part, c.execute(f"select {sums} {here}").fetchone()) if h})
+    if rows == left == 1:                                   # the program's own bounds, kept in one row, may get wider
+        for x in filter(LIMIT.search, common):
+            if c.execute(f"select 1 {here} and typeof(o.{_q(x)}) = 'integer' and typeof(n.{_q(x)}) = 'integer' "
+                         f"and n.{_q(x)} > o.{_q(x)} and o.{_q(x)} > 0").fetchone():
+                found.pop(f"{t}.{x}: changed", None)
     if found and not key and left >= rows and set(cols) <= set(now):        # a rebuild numbers the rows anew
         names = ",".join(map(_q, cols))
         if not c.execute(f"select {names} from old.{_q(t)} except select {names} from main.{_q(n)} limit 1").fetchone():
