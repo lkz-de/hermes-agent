@@ -862,11 +862,30 @@ class Engine:
 
         lo, hi = -1, len(steps) - 1           # steps[lo] works (-1 = tonight's base), steps[hi] does not
         limit = self.deadline - 600
+
+        def look(at: int) -> bool:
+            wrong = bad(steps[at])
+            self.log("bisect", commit=steps[at][:12], bad=wrong, left=hi - lo)
+            return wrong
+
+        known = steps.index(self.state["bad_upstream"]) if self.state.get("bad_upstream") in steps else hi
+        if known < hi and look(known):      # still what we found another night, unless it was repaired since
+            top, hi = hi, known
+            for at in sorted({known + (top - known) * part // 4 for part in (3, 2, 1)} - {known, top}, reverse=True):
+                if time.time() > limit:
+                    break
+                if not look(at):            # repaired, and then broken again by something newer
+                    lo, hi = at, top
+                    break
+                top = at
+            else:
+                if known:
+                    lo, hi = (lo, known - 1) if look(known - 1) else (known - 1, hi)
+        elif known < hi:
+            lo = known
         while hi - lo > 1 and time.time() < limit:
             mid = (lo + hi) // 2
-            wrong = bad(steps[mid])
-            self.log("bisect", commit=steps[mid][:12], bad=wrong, left=hi - lo)
-            lo, hi = (lo, mid) if wrong else (mid, hi)
+            lo, hi = (lo, mid) if look(mid) else (mid, hi)
         subject = self.repo.git("log", "-1", "--format=%h %s", steps[hi])
         if hi - lo == 1:
             self.state["bad_upstream"] = steps[hi]

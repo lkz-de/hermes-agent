@@ -932,6 +932,32 @@ def test_a_test_run_that_never_names_its_failures_has_not_passed(toy, tmp_path, 
     works(t)
 
 
+def test_yesterdays_bad_commit_is_tried_first(toy):
+    """While upstream stays broken by the same commit, the search must not start over every night."""
+    t = toy()
+    t.commit("good", {"a": "0"})
+    broken = t.edit("does not start", "app.py", "# MIGRATE", "raise SystemExit(1)")
+    for i in range(20):
+        t.commit(f"later {i}", {"a": str(i + 1)})
+    assert t.night("n1")["outcome"] == "advanced"
+    for i in range(20):
+        t.commit(f"even later {i}", {"b": str(i)})
+    r = t.night("n2")
+    assert r["outcome"] == "held", r
+    looked = [e["commit"] for e in r["events"] if e["event"] == "bisect"]
+    assert looked[0] == broken[:12] and len(looked) == 4
+    works(t)
+    t.commit("repaired, and broken again by another", {"app.py": (t.up / "app.py").read_text().replace("raise SystemExit(1)", "# MIGRATE")})
+    for i in range(20):
+        good = t.commit(f"fine {i}", {"c": str(i)})
+    t.edit("does not start either", "app.py", "# MIGRATE", "raise SystemExit(2)")
+    for i in range(3):
+        t.commit(f"last {i}", {"d": str(i)})
+    r = t.night("n3")
+    assert (r["outcome"], r["base"]) == ("advanced", good), r
+    works(t)
+
+
 def test_a_command_can_be_stopped(tmp_path):
     from nightkeep.util import run
     stop = threading.Event()
