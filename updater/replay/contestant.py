@@ -11,7 +11,6 @@ from nightkeep.config import Config  # noqa: E402
 from nightkeep.engine import Engine  # noqa: E402
 
 WATCH = 240             # and as long again after a restart, plus time to go back
-BASE = "46d7718a52"
 
 
 def config(inst: Path) -> Config:
@@ -32,7 +31,7 @@ def main() -> int:
     engine = Engine(config(inst), night)
     if not engine.state:
         names = [x.split("/")[-1] for x in (Path(__file__).parent / "patches.txt").read_text().split()]
-        engine.adopt((inst / "app").resolve(), BASE, names)
+        engine.adopt((inst / "app").resolve(), None, names)     # above the last commit it shares with upstream
         engine = Engine(engine.cfg, night)
     rep = engine.run_night()
     if rep["outcome"] != "advanced" and "limit" in (rep.get("try_again") or "").lower():
