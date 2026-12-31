@@ -1,7 +1,7 @@
 {
  "updated": "29 December 2026",
  "stage": "final",
- "note": "The final Hermes test missed the 95% goal: 24 of 46 nights were good, and only 5 of the 25 hidden December nights. No broken version was left running in that test, but a later practice run of the fixed updater did leave one on 4 December. From 2 December the updater refused every update because of a false alarm in its own data check. On the same nights plain merging was good on 5 of 46 and hermes update on 1. Both faults are fixed, and the fixed version was good on all 46 nights in practice. But on 31 new hidden nights in October it was good on only 4: it stopped taking updates again. The 95% goal is far from reached. The moons show the 46-night final test.",
+ "note": "The final Hermes test missed the 95% goal: 24 of 46 nights were good, and only 5 of the 25 hidden December nights. No broken version was left running in that test, but a later practice run of the fixed updater did leave one on 4 December. From 2 December the updater refused every update because of a false alarm in its own data check. On the same nights plain merging was good on 5 of 46 and hermes update on 1. Both faults are fixed, and the fixed version was good on all 46 nights in practice. But on 31 new hidden nights in October it was good on only 4: it stopped taking updates again. The present version is good on all 31 of those nights in practice, which is not a score. The 95% goal is not reached until a hidden test shows it; the next one can finish around 19 January. The moons show the 46-night final test.",
  "nights": [
   {
    "date": "2026-11-10",
