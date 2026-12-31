@@ -90,6 +90,11 @@ class Repo:
             result.append((name or slug(subject), sha))
         return result
 
+    def made_for(self, patch: str, target: str) -> bool:
+        """Was this carried patch last changed on `target` or on something that `target` contains?"""
+        base = self.git("log", "-1", "--format=%H", "--first-parent", "--invert-grep", f"--grep=^{TRAILER}: ", patch)
+        return bool(base) and self.try_git("merge-base", "--is-ancestor", base, target).ok
+
     def first_parents(self, old: str, new: str) -> list[str]:
         """Upstream's own steps after `old`, oldest first."""
         return self.git("rev-list", "--reverse", "--first-parent", f"{old}..{new}").splitlines()

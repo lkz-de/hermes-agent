@@ -127,6 +127,25 @@ def test_clean_merge_that_disables_a_patch_is_noticed_and_repaired(toy, tmp_path
     works(t)
 
 
+def test_a_repair_found_on_a_held_night_is_used_the_next_night(toy, tmp_path):
+    """The patch applies cleanly and no longer works. Its repair is good, but that version stops working."""
+    fix = "import sys; sys.stdin.read(); open(%r,'a').write('x'); s=open('greet.py').read(); " \
+          "s=s.replace('def finish(text):\\n    return text\\n','def finish(text):\\n    return text.upper()\\n'); " \
+          "open('greet.py','w').write(s); print('SUMMARY: moved to finish')" % str(tmp_path / "asked")
+    t = toy(resolver(tmp_path, fix), stay=8)
+    app = (t.up / "app.py").read_text()
+    (t.up / "greet.py").write_text(RENAME["greet.py"])
+    freeze(t, "rename, and it freezes", 4)
+    assert t.night("n1")["outcome"] == "held"
+    asked = len((tmp_path / "asked").read_text())
+    assert asked
+    tip = t.commit("keeps working", {"app.py": app})
+    r = t.night("n2")
+    assert (r["outcome"], r["base"], r["patches"]["shout"]) == ("advanced", tip, "repaired"), r
+    assert len((tmp_path / "asked").read_text()) == asked
+    works(t)
+
+
 @pytest.mark.parametrize("cheat", [
     "import os; os.remove('tests/test_shout.py')",
     "open('tests/test_shout.py','w').write('def test_shout():\\n    assert True\\n')",

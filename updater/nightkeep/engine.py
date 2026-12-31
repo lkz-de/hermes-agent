@@ -281,8 +281,9 @@ class Engine:
             before = self.repo.sha("HEAD", path)
             files = self.repo.pick(path, commit)
             solved = self.state.get("solutions", {}).get(name)
-            if solved and (files or self.repo.remembered):
-                # answered before, on another build of this or a held night. rerere knows only the conflicts themselves
+            if solved and (files or self.repo.remembered or files is None and self.repo.made_for(solved, target)):
+                # answered before, on another build of this or a held night. rerere knows only the conflicts themselves,
+                # and nothing at all of a patch that applied cleanly and had to be repaired because it no longer worked
                 self.repo.git("reset", "-q", "--hard", before, cwd=path)
                 if self.repo.pick(path, solved):
                     self.repo.git("reset", "-q", "--hard", before, cwd=path)
