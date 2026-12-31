@@ -31,15 +31,21 @@ class Result:
         return self.out[-n:]
 
 
-def run(cmd, cwd=None, env=None, timeout=None, stdin=None) -> Result:
-    """Run to completion in its own process group; a timeout kills the whole group."""
+def run(cmd, cwd=None, env=None, timeout=None, stdin=None, stop=None) -> Result:
+    """Run to completion in its own process group; a timeout or a set `stop` event kills the whole group."""
     t0 = time.time()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, shell=isinstance(cmd, str),
                          executable="/bin/bash" if isinstance(cmd, str) else None,
                          stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        out, _ = p.communicate(stdin.encode() if stdin is not None else None, timeout=timeout)
+        while True:
+            try:
+                out, _ = p.communicate(stdin.encode() if stdin is not None else None, timeout=0.5 if stop else timeout)
+                break
+            except subprocess.TimeoutExpired:
+                if not stop or stop.is_set() or timeout and time.time() - t0 > timeout:
+                    raise
         late = False
     except subprocess.TimeoutExpired:
         late = True

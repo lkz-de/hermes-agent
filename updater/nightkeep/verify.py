@@ -60,9 +60,9 @@ class Checks:
             tree.setup = self.command(self.cfg.setup, tree, timeout=900)
         return tree.setup
 
-    def command(self, cmd: str, tree: Tree, timeout=None, **extra) -> Result:
+    def command(self, cmd: str, tree: Tree, timeout=None, stop=None, **extra) -> Result:
         with self.scratch() as tmp:
-            return run(cmd, cwd=tree.path, env=self.cfg.env(NK_RELEASE=tree.path, NK_TMP=tmp, **extra), timeout=timeout)
+            return run(cmd, cwd=tree.path, env=self.cfg.env(NK_RELEASE=tree.path, NK_TMP=tmp, **extra), timeout=timeout, stop=stop)
 
     @contextmanager
     def scratch(self):
@@ -88,26 +88,29 @@ class Checks:
         return tree.cache["lint"]
 
     # -- tests ----------------------------------------------------------------
-    def tests(self, tree: Tree, files: list[str], duty: bool = False) -> dict[str, str]:
-        """{failed test id or file: output}. A failure must happen twice to count."""
+    def tests(self, tree: Tree, files: list[str], duty: bool = False, stop=None) -> dict[str, str]:
+        """{failed test id or file: output}. A failure must happen twice to count; one that used up all the time need not.
+        A run that did not get to its list of failures has not passed. `stop` ends it early: every file counts as failed."""
         files = [f for f in files if duty or (tree.path / f).exists()]
         cmd = self.cfg.duty_test if duty else self.cfg.test
         if not files or not cmd:
             return {}
 
         def once(which):
-            r = self.command(cmd, tree, timeout=self.cfg.test_timeout, NK_TESTS=" ".join(which))
+            r = self.command(cmd, tree, timeout=self.cfg.test_timeout, NK_TESTS=" ".join(which), stop=stop)
             bad = re.findall(self.cfg.failed_line, r.out, re.M)
             if not r.ok and not bad:
                 bad = [f for f in which if f in r.out] if len(which) > 1 else list(which)
-                bad = bad if len(bad) < len(which) else list(which)
-            return dict.fromkeys(bad, r.out)
+                bad = bad or list(which)
+            return dict.fromkeys(bad, r.out), r.timed_out
 
-        first = once(files)
+        first, late = once(files)
         if not first:
             return {}
+        if late:
+            return {k: "it did not finish in time\n" + excerpt(v, k) for k, v in first.items()}
         again = sorted({f for f in files for b in first if b.split("::")[0].endswith(f) or f.endswith(b.split("::")[0])})
-        second = once(again or files)
+        second, _ = once(again or files)
         return {k: excerpt(v, k) for k, v in second.items()}
 
     def is_test(self, path: str) -> bool:

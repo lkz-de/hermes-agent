@@ -5,7 +5,7 @@ import os
 import shutil
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 
 from . import data, probing, resolver
@@ -457,18 +457,28 @@ class Engine:
                                     for n in names}
         suite = sorted({f for n in names for f in files[n] if c.is_test(f)} | set(self.cfg.critical_tests))
         duty = tree.path / ".nk" / "duty"
-        duties, promises = [], {}
+        duties, promises = {}, {}
         for n in names if self.cfg.duty_test else ():
             first, later = self.duty_files(duty, n)
             eager = n in touched or n in self.doubtful
-            duties += first + (later if eager else [])
+            if fs := first + (later if eager else []):
+                duties[n] = fs
             if later and not eager:
                 promises[n] = later
-        with ThreadPoolExecutor(4) as pool:
+        clear = threading.Event()
+        with ThreadPoolExecutor(3) as pool, ThreadPoolExecutor(3) as later_pool:
             trial = pool.submit(self.rehearse, tree, target, names, owner)
             lint, tests = pool.submit(c.lint, tree), pool.submit(c.tests, tree, suite)
-            broken = pool.submit(c.tests, tree, duties, True)
-            trial, ours, failed, broken = trial.result(), lint.result(), tests.result(), broken.result()
+            jobs = {n: later_pool.submit(c.tests, tree, fs, True, clear) for n, fs in duties.items()}
+            failed = tests.result()
+            if any({k.split("::")[-1], k.split("::")[-1].split("[")[0].split(" ")[0]} & own[n] for k in failed for n in names):
+                wait(jobs.values(), 60)     # a patch is broken for sure: no need to see every way in which it shows
+                clear.set()
+            broken = {n: job.result() for n, job in jobs.items()}
+            if clear.is_set():              # what was cut off says nothing about its patch
+                broken = {n: {k: v for k, v in r.items() if "::" in k} for n, r in broken.items()}
+            broken = {k: v for r in broken.values() for k, v in r.items()}
+            trial, ours = trial.result(), lint.result()
         self.log("checked", test_files=len(suite), failed=len(failed), duty_failed=len(broken), rehearsal="bad" if trial else "ok")
         # 1. the real service on a copy of the real data. If upstream alone fails too, no patch is to blame
         if any(p.kind == "upstream" for p in trial):

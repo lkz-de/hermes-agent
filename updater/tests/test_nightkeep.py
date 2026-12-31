@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -913,6 +914,32 @@ def test_a_broken_promise_ends_the_long_trial_and_the_best_version_below_is_foun
     assert [e["seconds"] for e in r["events"] if e["event"] == "kept_working"] == [pytest.approx(60, abs=6)]
     assert r["seconds"] < 110
     works(t)
+
+
+@pytest.mark.parametrize("end", ["time.sleep(60)", "os._exit(3)"])
+def test_a_test_run_that_never_names_its_failures_has_not_passed(toy, tmp_path, end):
+    """Cut off at its time limit, a run of several files once counted as passed, because it had listed no failure."""
+    t = toy()
+    with_duty(t, tmp_path)
+    (t.root / "duty" / "polite" / "test_slow.py").write_text(
+        f"import os, time\ndef test_slow():\n    import greet\n    if os.path.exists(os.path.dirname(greet.__file__) + '/stuck'):\n        {end}\n")
+    (t.root / "duty" / "polite" / "test_promises.py").write_text("def test_nothing():\n    pass\n")     # more than one file
+    t.config.write_text(t.config.read_text().replace("[limits]", "[limits]\ntest_timeout = 6"))
+    was = t.night("n0")["base"]
+    t.commit("stuck", {"stuck": ""})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("held", was) and "duty/polite/" in str(r["events"]), r
+    works(t)
+
+
+def test_a_command_can_be_stopped(tmp_path):
+    from nightkeep.util import run
+    stop = threading.Event()
+    threading.Timer(1, stop.set).start()
+    r = run("echo so far; sleep 30", cwd=tmp_path, timeout=20, stop=stop)
+    assert not r.ok and r.timed_out and "so far" in r.out and r.seconds < 5
+    r = run("seq 1 200000; exit 3", cwd=tmp_path, timeout=20, stop=threading.Event())
+    assert r.code == 3 and r.out.endswith("200000\n") and not r.timed_out
 
 
 def test_a_promise_test_that_fails_today_is_not_kept(toy, tmp_path):

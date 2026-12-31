@@ -29,7 +29,7 @@ sanitize = '"$NK_APP/.venv/bin/python" "$NK_ROOT/sanitize.py" "$NK_DATA" "$NK_PO
 [tests]
 duty_dir = "duty"
 duty_test = '''env -i HOME="$NK_TMP" PATH="$PATH" TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0 \
- PYTHONPATH="$PWD" .venv/bin/python -m pytest -q -rfE -p no:cacheprovider --rootdir=.nk/duty $NK_TESTS'''
+ PYTHONPATH="$PWD" .venv/bin/python -m pytest -q -rfE -p no:cacheprovider --maxfail=4 --rootdir=.nk/duty $NK_TESTS'''
 
 [data]
 copy_exclude = ["logs", "cache", "audio_cache", "image_cache", "installs", "runtime", "backups", "node_modules",
