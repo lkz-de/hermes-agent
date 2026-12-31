@@ -958,6 +958,33 @@ def test_yesterdays_bad_commit_is_tried_first(toy):
     works(t)
 
 
+def test_links_in_the_data_are_there_in_a_trial_and_lead_nowhere_else(tmp_path):
+    from nightkeep.data import copy, go_back
+    src, out = tmp_path / "data", tmp_path / "dotfiles"
+    (src / "tools" / "py" / "bin").mkdir(parents=True)
+    (out / "skills" / "one").mkdir(parents=True)
+    (src / "tools" / "py" / "bin" / "python3.14").write_text("program")
+    (src / "tools" / "py" / "bin" / "python3").symlink_to("python3.14")
+    (src / "tools" / "now").symlink_to(src / "tools" / "py")            # absolute, but inside
+    (out / "config.yaml").write_text("mine")
+    (out / "skills" / "one" / "SKILL.md").write_text("mine")
+    (src / "config.yaml").symlink_to(out / "config.yaml")
+    (src / "skills").symlink_to(out / "skills")
+    (src / "gone").symlink_to(tmp_path / "nothing")
+    (src / "all").symlink_to(tmp_path)
+    left = copy(src, tmp_path / "trial", [], ["tools/*"], follow=True)
+    t = tmp_path / "trial"
+    assert sorted(x.split(" ")[0] for x in left) == ["all", "gone"]
+    assert (t / "tools" / "now" / "bin" / "python3").resolve() == t / "tools" / "py" / "bin" / "python3.14"
+    for f in ("config.yaml", "skills/one/SKILL.md"):
+        assert (t / f).read_text() == "mine"
+        (t / f).write_text("changed by the trial")
+    assert (out / "config.yaml").read_text() == (out / "skills" / "one" / "SKILL.md").read_text() == "mine"
+    assert copy(src, tmp_path / "snap", [], ["tools/*"]) == []         # a snapshot keeps them as they are
+    go_back(tmp_path / "snap", src, tmp_path / "failed", [], [])
+    assert (src / "config.yaml").is_symlink() and (src / "skills").is_symlink() and (src / "config.yaml").read_text() == "mine"
+
+
 def test_a_command_can_be_stopped(tmp_path):
     from nightkeep.util import run
     stop = threading.Event()

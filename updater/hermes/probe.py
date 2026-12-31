@@ -74,6 +74,8 @@ def db(sql, *args):
         c.close()
 
 
+if mode == "rehearsal" and not os.path.exists(home + ".service"):
+    fail("the service has not been started yet")
 http(f"http://127.0.0.1:{port}/health", timeout=3)
 if mode == "live":
     ask("live question", session="nightkeep-health")

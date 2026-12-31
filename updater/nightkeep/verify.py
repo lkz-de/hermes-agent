@@ -237,7 +237,8 @@ class Checks:
         with self.copy_lock:
             before = base / "before"
             if not self.frozen:
-                data.copy(self.cfg.data, before, self.cfg.copy_exclude, self.cfg.copy_link)
+                if gone := data.copy(self.cfg.data, before, self.cfg.copy_exclude, self.cfg.copy_link, follow=True):
+                    self.log("not_in_the_trial", links=gone)
                 if self.cfg.sanitize:
                     r = run(self.cfg.sanitize, env=self.cfg.env(NK_DATA=before, NK_PORT=self.cfg.port), timeout=120)
                     if not r.ok:

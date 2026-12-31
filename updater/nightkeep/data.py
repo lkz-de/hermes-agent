@@ -84,10 +84,11 @@ def link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def copy(src: Path, dst: Path, exclude: list[str], link: list[str] = ()) -> None:
-    """A consistent copy: databases through SQLite's own backup, so a running service is fine.
+def copy(src: Path, dst: Path, exclude: list[str], link: list[str] = (), follow: bool = False) -> list[str]:
+    """A consistent copy: databases through SQLite's own backup, so a running service is fine. Returns what was left out.
 
-    `link` names downloaded programs that nobody changes in place: they are linked and take no space."""
+    `link` names downloaded programs that nobody changes in place: they are linked and take no space. Symbolic links stay
+    links. With `follow`, for a trial, those that lead out of `src` become copies, or the trial could change the originals."""
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True, mode=0o700)
@@ -102,6 +103,31 @@ def copy(src: Path, dst: Path, exclude: list[str], link: list[str] = ()) -> None
             link_or_copy(src / rel, dst / rel)
         else:
             shutil.copy2(src / rel, dst / rel)
+    left_out, top = [], src.resolve()
+    for d, dirs, names in os.walk(src):
+        rel = Path(d).relative_to(src)
+        dirs[:] = [x for x in dirs if not skipped(rel / x, exclude)]
+        for at in (rel / n for n in (*dirs, *names) if (Path(d) / n).is_symlink() and not skipped(rel / n, exclude)):
+            real = (src / at).resolve()
+            if follow and real.is_relative_to(top):
+                os.symlink(os.path.relpath(real.relative_to(top), at.parent), dst / at)
+            elif not follow or skipped(at, link):
+                os.symlink(os.readlink(src / at), dst / at)
+            elif real.is_file():
+                backup_db(real, dst / at) if is_sqlite(real) else shutil.copy2(real, dst / at)
+            elif real.is_dir() and not top.is_relative_to(real) and small(real):
+                copy(real, dst / at, exclude)
+            else:
+                left_out.append(f"{at} -> {real}")
+    return left_out
+
+
+def small(folder: Path, limit: int = 1 << 30) -> bool:
+    for d, _, names in os.walk(folder):
+        limit -= sum(os.lstat(os.path.join(d, n)).st_size for n in names)
+        if limit < 0:
+            return False
+    return True
 
 
 def backup_db(src: Path, dst: Path) -> None:
