@@ -340,6 +340,8 @@ class Engine:
                 except GiveUp as e:         # the model or the money failed, which says nothing about the version
                     if not self.good:
                         raise
+                    if self.deadline - time.time() < 240:       # it is proved and nobody had time for it: not tonight
+                        raise GiveUp(str(e), problems)
                     why = str(e)
                 if why and self.good:
                     self.drop_probes(path, touched, why)
@@ -563,7 +565,9 @@ class Engine:
         cfg, cur = self.cfg, self.state["current"]
         old, duty, safe = Tree(Path(cur["release"]), cur["commit"]), tree.path / ".nk" / "duty", cfg.state / "tmp" / "duty"
         end = min(time.time() + cfg.probe_seconds, self.deadline - cfg.rehearse_seconds - 500)
-        if self.probe_off or end - time.time() < 120:
+        if end - time.time() < 150:     # a short look costs the long trial some of its time, but leaves it five minutes
+            end = min(time.time() + 150, cfg.probe_seconds + time.time(), self.deadline - 300 - min(300, cfg.rehearse_seconds))
+        if self.probe_off or end - time.time() < 60:
             self.log("not_probed", why="switched off or refused" if self.probe_off else "no time left")
             return []
         found: list[Problem] = []
@@ -586,7 +590,7 @@ class Engine:
                      left_over=sorted(n for n in self.near if since[n] is not cur) or "none")
             for n in near:
                 usd = min(cfg.probe_usd / 2, cfg.probe_usd - self.probe_spend, cfg.night_usd - self.spend - 1)    # 1: for a repair
-                if self.probe_off or usd < 0.15 or end - time.time() < 120:
+                if self.probe_off or usd < 0.15 or end - time.time() < 45:
                     break
                 if n.patch not in self.probed:
                     self.probed.add(n.patch)

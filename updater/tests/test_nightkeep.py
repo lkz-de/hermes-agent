@@ -1104,6 +1104,29 @@ def test_a_probe_nobody_can_satisfy_holds_updates_for_three_nights_only(toy, tmp
     works(t)
 
 
+def test_a_proven_break_without_time_for_its_repair_keeps_the_running_version(toy, tmp_path, monkeypatch):
+    from nightkeep.config import Config
+    from nightkeep.engine import Engine
+    t = probing_toy(toy, tmp_path)
+    was = t.night("n0")["base"]
+    t.edit("a longer greeting", "greet.py", *WELCOME)
+    look = Engine.probe
+
+    def slowly(self, *a):
+        found = look(self, *a)
+        self.deadline = min(self.deadline, time.time() + 200)
+        return found
+    monkeypatch.setattr(Engine, "probe", slowly)
+    Engine(Config.load(t.config), "n1").run_night()
+    monkeypatch.undo()
+    r = json.loads((t.root / "state" / "nights" / "n1.json").read_text())
+    assert (r["outcome"], r["base"]) == ("held", was) and "evidence" in verdicts(r), r
+    works(t)
+    r = t.night("n2")       # the proof was kept, so the next night starts with the repair
+    assert (r["outcome"], r["patches"]["shout"]) == ("advanced", "repaired"), r
+    works(t)
+
+
 def test_what_there_was_no_time_to_look_at_is_looked_at_on_the_next_night(toy, tmp_path):
     t = probing_toy(toy, tmp_path)
     t.config.write_text(t.config.read_text() + "probe_seconds = 0\n")
