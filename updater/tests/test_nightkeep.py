@@ -166,6 +166,20 @@ def test_files_that_vanish_during_a_repair_do_not_become_part_of_the_patch(toy, 
     works(t)
 
 
+def test_files_that_a_test_run_deletes_are_back_before_the_switch(toy, tmp_path):
+    t = toy()
+    with_duty(t, tmp_path)
+    (t.root / "duty" / "polite" / "test_tidy.py").write_text(
+        "def test_tidy():\n    from pathlib import Path\n    import greet\n"
+        "    Path(greet.__file__).with_name('README').unlink(missing_ok=True)\n")
+    tip = t.commit("docs", {"README": "read me\n"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"]) == ("advanced", tip), r
+    assert [e["files"] for e in r["events"] if e["event"] == "put_back"] == [["README"]]
+    assert (t.root / "app" / "README").read_text() == "read me\n"
+    works(t)
+
+
 def test_a_repair_found_on_a_held_night_is_used_the_next_night(toy, tmp_path):
     """The patch applies cleanly and no longer works. Its repair is good, but that version stops working."""
     fix = "import sys; sys.stdin.read(); open(%r,'a').write('x'); s=open('greet.py').read(); " \

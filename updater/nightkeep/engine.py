@@ -935,6 +935,8 @@ class Engine:
 
     def switch(self, tree: Tree, base: str) -> None:
         cfg, cur = self.cfg, self.state["current"]
+        if gone := self.repo.put_back(tree.path, set()):       # tests ran in this folder
+            self.log("put_back", when="before the switch", count=len(gone), files=gone[:20])
         self.repo.git("update-ref", f"refs/nightkeep/release/{self.night}", tree.commit)
         snap = cfg.state / "snapshots" / self.night
         self.state["switching"] = {"to": str(tree.path), "snapshot": str(snap), "stage": "stopping",
