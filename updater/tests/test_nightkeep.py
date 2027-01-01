@@ -517,7 +517,8 @@ def test_a_resolver_that_is_cut_off_counts_as_its_whole_allowance(tmp_path):
     n = Engine.__new__(Engine)
     n.cfg = SimpleNamespace(resolver="sleep 30", night_usd=3.0, env=lambda **k: dict(os.environ))
     n.spend, n.notes, calls = 1.0, [], []
-    n.repo = SimpleNamespace(sha=lambda *a: "x")
+    n.repo = SimpleNamespace(sha=lambda *a: "x", stack=lambda *a: [], put_back=lambda *a: [])
+    n.state = {"current": {"base": "x", "commit": "x"}, "original": {}}
     n.give_tools, n.budget, n.log = (lambda p: None), (lambda: 0.5), (lambda *a, **k: calls.append(k))
     with pytest.raises(GiveUp, match="time"):
         n.ask_model(tmp_path, "p", "task", "conflict")
