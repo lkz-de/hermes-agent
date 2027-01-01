@@ -278,6 +278,9 @@ class Engine:
         self.repo.worktree(path, target)
         touched: dict[str, str] = {}
         alive: set[str] = set()
+        old = Path(cur["release"]) / ".nk" / "duty"
+        if old.is_dir():
+            shutil.copytree(old, path / ".nk" / "duty", dirs_exist_ok=True)
         for name, commit in self.repo.stack(cur["base"], cur["commit"]):
             before = self.repo.sha("HEAD", path)
             files = self.repo.pick(path, commit)
@@ -312,9 +315,6 @@ class Engine:
             self.repo.label(path, name)
             if files:
                 self.remember(name, self.repo.sha("HEAD", path))
-        old = Path(cur["release"]) / ".nk" / "duty"
-        if old.is_dir():
-            shutil.copytree(old, path / ".nk" / "duty", dirs_exist_ok=True)
         tree = Tree(path, self.repo.sha("HEAD", path))
         self.log("stacked", target=target[:12], touched=touched or "nothing")
         last, self.good = None, {}

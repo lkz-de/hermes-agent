@@ -54,6 +54,10 @@ def conflict_task(repo: Repo, name: str, original: str, carried: str, files: lis
             ("Upstream deleted or moved these, so they are already removed here. Find where their code lives now and "
              "move the patch's effect there; do not bring the files back:\n" + "".join(f"  {f}\n" for f in gone) if gone else "") +
             "Resolve every conflict and make the patch work on the new version.\n" + RULES + test_hint +
+            f"- If .nk/duty/{name}/ exists, run it before you finish; what fails there has to be repaired now.\n" +
+            ("" if original == carried else
+             "- Where the patch as carried yesterday does more than the owner wrote, an earlier night added it because a "
+             "check failed without it. Keep that too, unless upstream now does the same.\n") +
             upstream_story(repo, old, new, files) +
             f"\n=== The patch as the owner wrote it ===\n{show(repo, original)}\n" +
             ("" if original == carried else f"\n=== The patch as carried yesterday (commit {carried[:12]}) ===\n"

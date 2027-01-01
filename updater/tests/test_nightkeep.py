@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from toy import Toy  # noqa: E402
+from toy import GREET, Toy  # noqa: E402
 
 
 @pytest.fixture
@@ -126,6 +126,27 @@ def test_clean_merge_that_disables_a_patch_is_noticed_and_repaired(toy, tmp_path
     r = t.night("n2")
     assert (r["base"], r["patches"]["shout"]) == (tip, "kept")
     works(t)
+
+
+def test_who_solves_a_conflict_can_run_the_patchs_own_tests_and_hears_of_earlier_repairs(toy, tmp_path):
+    fix = "import re, subprocess, sys; task=sys.stdin.read(); open(%r,'a').write(task); s=open('greet.py').read(); " \
+          "s=re.sub(r'<<<<<<<.*?>>>>>>>[^\\n]*\\n','    return text.upper()\\n',s,flags=re.S); open('greet.py','w').write(s); " \
+          "r=subprocess.run(['./.nk/test','.nk/duty/shout'],capture_output=True,text=True); open(%r,'a').write(r.stdout); " \
+          "print('SUMMARY: merged')" % (str(tmp_path / "task"), str(tmp_path / "ran"))
+    t = toy(resolver(tmp_path, fix))
+    with_duty(t, tmp_path)
+    (t.root / "duty" / "shout").mkdir()
+    (t.root / "duty" / "shout" / "test_loud.py").write_text(
+        "def test_loud():\n    from greet import greeting\n    assert greeting('ann').isupper()\n")
+    for night, body in (("n1", "return text.strip()"), ("n2", "return text.lstrip()")):
+        tip = t.commit(body, {"greet.py": GREET.replace("    return text\n", f"    {body}\n")})
+        r = t.night(night)
+        assert (r["outcome"], r["base"]) == ("advanced", tip), r
+        works(t)
+    first, second = (tmp_path / "task").read_text().split("A nightly update is carrying")[1:]
+    assert ".nk/duty/shout/" in first and "an earlier night added it" not in first and "an earlier night added it" in second
+    ran = (tmp_path / "ran").read_text()
+    assert ran.count("1 passed") >= 2 and "not found" not in ran
 
 
 def test_files_that_vanish_during_a_repair_do_not_become_part_of_the_patch(toy, tmp_path):
