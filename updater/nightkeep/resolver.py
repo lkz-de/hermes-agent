@@ -152,6 +152,9 @@ or option to replace, restore, delete or force something), or if passing it woul
 add, change nothing and finish with: SUMMARY: NOT PROMISED: <why>.
 """
 
+# an account's limit can be reached in the middle of the work: "You've hit your weekly limit · resets 1pm (UTC)"
+LIMIT = re.compile(r"\A.{0,40}\b(hit|reached|exceeded)\b.{0,30}\blimit\b|\A.{0,40}\blimit (was )?reached\b", re.I)
+
 
 def call(cfg: Config, cwd: Path, task: str, timeout: float, usd: float) -> tuple[Result, float, str]:
     """Run the resolver. Returns (result, dollars, summary)."""

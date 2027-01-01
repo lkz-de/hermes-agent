@@ -406,10 +406,11 @@ class Engine:
         if self.repo.sha("HEAD", path) != head:
             self.repo.git("reset", "-q", "--soft", head, cwd=path)
         self.put_back(path, name, own, "during")
-        if not r.ok and not r.timed_out and not cost and r.seconds < 60:
-            self.refused = r.tail(200).strip()
+        said = summary or r.tail(200).strip()
+        if not r.ok and not r.timed_out and (not cost and r.seconds < 60 or resolver.LIMIT.search(said)):
+            self.refused = said
         if not r.ok:
-            raise GiveUp(f"{name}: the resolver failed ({'time' if r.timed_out else r.tail(200)})")
+            raise GiveUp(f"{name}: the resolver failed ({'time' if r.timed_out else said})")
         self.notes.append(f"{name}: {summary}")
 
     def put_back(self, path: Path, name: str, own: set[str], when: str) -> None:

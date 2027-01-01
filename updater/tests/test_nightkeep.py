@@ -563,6 +563,21 @@ def test_a_resolver_that_is_cut_off_counts_as_its_whole_allowance(tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("said, again", [
+    ("You've hit your weekly limit · resets 1pm (UTC)", True),
+    ("Claude AI usage limit reached|1767300000", True),
+    ("I raised the output limit and then could not go on", False),
+])
+def test_a_usage_limit_in_the_middle_of_the_work_means_try_again(toy, tmp_path, said, again):
+    """It had worked for minutes and named a price, so it did not look like a model that never started."""
+    t = toy(resolver(tmp_path, f"import json; print(json.dumps({{'is_error': True, 'total_cost_usd': 0.4, 'result': {said!r}}}))"))
+    t.commit("conflict", {"greet.py": GREET.replace("    return text\n", "    return text.strip()\n")})
+    r = t.night("n1")
+    assert r["outcome"] == "held" and said in r["reason"], r
+    assert r["try_again"] == (said if again else "")
+    works(t)
+
+
 @pytest.mark.parametrize("table, new, found", [
     ("schema_version (version integer)", "update schema_version set version = 34", False),
     ("schema_version (version integer)", "update schema_version set version = 32", True),
