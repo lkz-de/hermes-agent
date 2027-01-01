@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -124,6 +125,23 @@ def test_clean_merge_that_disables_a_patch_is_noticed_and_repaired(toy, tmp_path
     tip = t.commit("next", {"b": "1"})          # the repair is carried on without asking again
     r = t.night("n2")
     assert (r["base"], r["patches"]["shout"]) == (tip, "kept")
+    works(t)
+
+
+def test_files_that_vanish_during_a_repair_do_not_become_part_of_the_patch(toy, tmp_path):
+    """A test run that tidies up the checkout once took seven of upstream's documents into an unrelated patch."""
+    fix = "import os, sys; sys.stdin.read(); os.remove('README'); s=open('greet.py').read(); " \
+          "s=s.replace('def finish(text):\\n    return text\\n','def finish(text):\\n    return text.upper()\\n'); " \
+          "open('greet.py','w').write(s); print('SUMMARY: moved to finish')"
+    t = toy(resolver(tmp_path, fix))
+    tip = t.commit("rename", {**RENAME, "README": "read me\n"})
+    r = t.night("n1")
+    assert (r["outcome"], r["base"], r["patches"]["shout"]) == ("advanced", tip, "repaired"), r
+    assert (t.root / "app" / "README").read_text() == "read me\n"
+    repo = next((t.root / "state").glob("*/HEAD")).parent
+    changed = subprocess.run(["git", "-C", repo, "diff", "--name-only", tip, r["commit"]], capture_output=True, text=True).stdout
+    assert "greet.py" in changed and "README" not in changed
+    assert [e["files"] for e in r["events"] if e["event"] == "put_back"] == [["README"]]
     works(t)
 
 

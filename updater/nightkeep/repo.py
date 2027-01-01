@@ -140,6 +140,16 @@ class Repo:
     def untracked(self, cwd: Path) -> set[str]:
         return set(filter(None, self.git("ls-files", "-z", "--others", "--exclude-standard", cwd=cwd).split("\0")))
 
+    def put_back(self, cwd: Path, own: set[str]) -> list[str]:
+        """Files that vanished from the checkout without being the patch's business, e.g. in a test run. `add` would
+        make their removal part of the patch."""
+        def names(*a):
+            return set(filter(None, self.git(*a, cwd=cwd).split("\0")))
+        gone = names("ls-files", "-z", "--deleted") - names("diff", "-z", "--name-only", "--diff-filter=U") - own
+        if gone:
+            self.git("checkout-index", "-q", "-f", "-z", "--stdin", cwd=cwd, stdin="\0".join(gone))
+        return sorted(gone)
+
     def add(self, cwd: Path, known: set[str]) -> None:
         """Stage edits, and new files other than those in `known` (left by installs and test runs)."""
         self.git("add", "-u", cwd=cwd)

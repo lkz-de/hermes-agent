@@ -277,6 +277,7 @@ class Engine:
         path = self.cfg.state / "releases" / f"{self.night}-{target[:10]}{tag}"
         self.repo.worktree(path, target)
         touched: dict[str, str] = {}
+        alive: set[str] = set()
         for name, commit in self.repo.stack(cur["base"], cur["commit"]):
             before = self.repo.sha("HEAD", path)
             files = self.repo.pick(path, commit)
@@ -290,8 +291,8 @@ class Engine:
                     files = self.repo.pick(path, commit)
                 else:
                     files, self.repo.remembered = None, True
-            if files == []:
-                touched[name] = "absorbed"
+            if files == []:             # only a patch without any other commit left is upstream's now
+                touched[name] = "repaired" if name in alive else "absorbed"
             elif files:
                 if not use_resolver:
                     raise GiveUp(f"{name} conflicts")
@@ -304,6 +305,10 @@ class Engine:
                 touched[name] = "repaired"
             elif self.repo.remembered:
                 touched[name] = "repaired"
+            if files != []:
+                alive.add(name)
+                if touched.get(name) == "absorbed":
+                    touched[name] = "repaired"
             self.repo.label(path, name)
             if files:
                 self.remember(name, self.repo.sha("HEAD", path))
@@ -390,6 +395,9 @@ class Engine:
             raise GiveUp(f"{name}: {what}, and tonight's budget is used up")
         self.give_tools(path)
         head = self.repo.sha("HEAD", path)
+        mine = [c for n, c in self.repo.stack(self.state["current"]["base"], self.state["current"]["commit"]) if n == name]
+        own = {f for c in [*mine, self.state["original"].get(name)] if c for f in self.repo.patch_files(c)}
+        self.put_back(path, name, own, "before")
         r, cost, summary = resolver.call(self.cfg, path, task, self.budget(), left)
         if r.timed_out and not cost:
             cost = left             # cut off before it could name its price: count the most it was allowed to spend
@@ -397,11 +405,16 @@ class Engine:
         self.log("resolver", patch=name, why=what, ok=r.ok, seconds=round(r.seconds), usd=round(cost, 3), summary=summary)
         if self.repo.sha("HEAD", path) != head:
             self.repo.git("reset", "-q", "--soft", head, cwd=path)
+        self.put_back(path, name, own, "during")
         if not r.ok and not r.timed_out and not cost and r.seconds < 60:
             self.refused = r.tail(200).strip()
         if not r.ok:
             raise GiveUp(f"{name}: the resolver failed ({'time' if r.timed_out else r.tail(200)})")
         self.notes.append(f"{name}: {summary}")
+
+    def put_back(self, path: Path, name: str, own: set[str], when: str) -> None:
+        if gone := self.repo.put_back(path, own):
+            self.log("put_back", patch=name, when=f"{when} the repair", count=len(gone), files=gone[:20])
 
     def resolve(self, path: Path, target: str, name: str, commit: str, files: list[str]) -> None:
         gone = self.repo.drop_deleted(path)
