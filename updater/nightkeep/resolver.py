@@ -115,10 +115,13 @@ new store, cache or clean-up that works on the same data and does not know the p
 Look at the upstream changes below, follow them in the checkout, and decide: does one of THESE changes break a promise?
 
 Most nights the answer is no. Then write nothing and finish with: SUMMARY: NONE: <one sentence>.
-It is no when upstream only fixes, moves or renames; when the new code reaches the patched place; when the promise did not
-hold on yesterday's version either; when upstream means the new behaviour and the patch's description does not speak
+It is no when upstream only fixes, moves or renames; when the new code reaches the patched place; when upstream means the new behaviour and the patch's description does not speak
 about it; when the user asks for it by a command or option that says so (replace, restore, delete, reset, --force: a patch
 that guards against accidents does not guard against its owner); or when only an unlikely set-up nobody has would show it. Do not go looking through the rest of the project.
+
+A promise that did not hold on yesterday's version either is not for tonight. But do not decide that by reading: if it
+looks broken tonight, write the test and run it with --old. If '{NEW}' fails there too, leave the file and finish with:
+SUMMARY: OLD GAP: <which promise, which way>.
 
 If yes, prove it with a test. A program judges it, not a person:
 - Write one new file, {file}, and change nothing else. Use the fixtures and helpers next to it. No network, no sleeping.
