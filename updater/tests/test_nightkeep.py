@@ -1242,6 +1242,53 @@ def test_a_proven_break_without_time_for_its_repair_keeps_the_running_version(to
     works(t)
 
 
+def test_a_night_over_its_time_ends_by_itself_and_its_repair_is_not_paid_twice(toy, tmp_path, monkeypatch):
+    import time
+
+    from nightkeep.config import Config
+    from nightkeep.engine import Engine
+    fix = "import sys,re; sys.stdin.read(); open(sys.argv[0]+'.n','a').write('x'); s=open('greet.py').read(); " \
+          "s=re.sub(r'<{7}.*?>{7}[^\\n]*\\n','PREFIX = \"good day\"  # new\\n',s,flags=re.S); open('greet.py','w').write(s)"
+    t = toy(resolver(tmp_path, fix))
+    was = t.night("n0")["base"]
+    tip = t.edit("touch same line", "greet.py", 'PREFIX = "hello"', 'PREFIX = "hello"  # new')
+    proof = Engine.pass_without
+
+    def slowly(self, *a):
+        found = proof(self, *a)
+        self.deadline = time.time() - 1
+        return found
+    monkeypatch.setattr(Engine, "pass_without", slowly)
+    Engine(Config.load(t.config), "n1").run_night()
+    monkeypatch.undo()
+    r = json.loads((t.root / "state" / "nights" / "n1.json").read_text())
+    assert (r["outcome"], r["base"], r["reason"]) == ("held", was, "the night is over"), r
+    assert not [e for e in r["events"] if e["event"] in ("bisect", "switched")]
+    works(t)
+    r = t.night("n2")
+    assert (r["outcome"], r["base"], r["patches"]["polite"]) == ("advanced", tip, "repaired"), r
+    assert (tmp_path / "resolver.py.n").read_text() == "x"
+    works(t)
+
+
+@pytest.mark.parametrize("line", [r"^(?:FAILED|ERROR)\s+(\S+)", r"^(?:FAILED|ERROR)\s+\S+::(\S+)"])
+def test_which_of_several_patches_has_tests_that_prove_nothing(toy, line):
+    """Also where the list of failures names no files."""
+    from nightkeep.config import Config
+    from nightkeep.engine import Engine, Tree
+    t = toy()
+    t.night("n0")
+    e = Engine(Config.load(t.config), "n1")
+    e.cfg.failed_line = line
+    cur = e.state["current"]
+    tree = Tree(Path(cur["release"]), cur["commit"])
+    files = {n: [f"tests/test_{n}.py", "greet.py"] for n in ("polite", "shout")}
+    assert e.pass_without(tree, cur["base"], ["polite", "shout"], files) == []
+    (tree.path / files["polite"][0]).write_text("def test_polite():\n    pass\n")
+    assert e.pass_without(tree, cur["base"], ["polite", "shout"], files) == ["polite"]
+    assert not e.repo.git("status", "--porcelain", cwd=e.pure.path).strip()
+
+
 def test_what_there_was_no_time_to_look_at_is_looked_at_on_the_next_night(toy, tmp_path):
     t = probing_toy(toy, tmp_path)
     t.config.write_text(t.config.read_text() + "probe_seconds = 0\n")

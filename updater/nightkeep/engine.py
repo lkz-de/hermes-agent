@@ -138,7 +138,7 @@ class Engine:
                 continue
             red = {**c.tests(tree, tests), **c.tests(tree, duty, True)}
             out.append((not red, f"{name}: its tests pass" + (f", except {', '.join(red)}\n{next(iter(red.values()))[-1500:]}" if red else "")))
-            idle = self.without_patch_passes(tree, cur["base"], name, self.repo.patch_files(commit))
+            idle = bool(self.pass_without(tree, cur["base"], [name], {name: self.repo.patch_files(commit)}))
             out.append((not idle, f"{name}: its tests " + ("also pass without it, so they prove nothing" if idle else "fail without it, as they should")))
         return out
 
@@ -541,18 +541,19 @@ class Engine:
         if found:
             return found
         # 6. a test that also passes without the patch proves nothing
-        for n in sorted(touched & set(names)):
-            if self.without_patch_passes(tree, target, n, files[n]):
-                if self.patches_tests_changed(tree, target, n):
-                    return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
-                                    "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
-                self.notes.append(f"{n}: upstream seems to do this itself now")
+        for n in self.pass_without(tree, target, sorted(touched & set(names)), files):
+            if self.patches_tests_changed(tree, target, n):
+                return [Problem("test", "The patch's tests now also pass on upstream without the patch, so they no "
+                                "longer prove it works. Restore what the original tests demand.", n, "toothless tests")]
+            self.notes.append(f"{n}: upstream seems to do this itself now")
         # 7. everything is fine: does upstream break a promise in a way that no test knows?
         if probe and (found := self.probe(tree, target, stack)):
             return found
         # 8. now it has to stay fine for a while. Meanwhile, the many slower tests of the promises
         if not last_look:
             return []
+        if self.deadline - time.time() < 60:    # tomorrow it goes faster: the repairs are remembered
+            raise GiveUp("the night is over")
         stay = min(self.cfg.rehearse_seconds, max(60.0, self.deadline - time.time() - 300))
         tree.cut.clear()
         with ThreadPoolExecutor(4) as pool:
@@ -752,25 +753,37 @@ class Engine:
         cur = self.state["current"]
         return shape(self.repo.stack(target, tree.commit)) != shape(self.repo.stack(cur["base"], cur["commit"]))
 
-    def without_patch_passes(self, tree: Tree, target: str, name: str, files: list[str]) -> bool:
-        tests = [f for f in files if self.checks.is_test(f)]
-        duty = tree.path / ".nk" / "duty" / name
-        if not tests and not duty.is_dir():
-            return False
+    def pass_without(self, tree: Tree, target: str, names: list[str], files: dict[str, list[str]]) -> list[str]:
+        """Those of `names` whose tests all pass on upstream without any patch. One run for all: repairs come in bunches."""
+        source = tree.path / ".nk" / "duty"
+        tests = {n: [f for f in files[n] if self.checks.is_test(f)] for n in names}
+        names = [n for n in names if tests[n] or (source / n).is_dir()]
+        if not names:
+            return []
         pure = self.pure_tree(target)
+
+        def same(key: str, file: str) -> bool:
+            key = key.split("::")[0]
+            return key.endswith(file) or file.endswith(key)
+
+        def fails(n: str) -> bool:
+            first, later = self.duty_files(source, n)
+            return bool(self.checks.tests(pure, first or later, duty=True))
         try:
-            for f in tests:
+            for f in {f for n in names for f in tests[n]}:
                 if (tree.path / f).exists():
                     (pure.path / f).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(tree.path / f, pure.path / f)
-            if tests and self.checks.tests(pure, tests):
-                return False
-            if duty.is_dir():
-                shutil.copytree(tree.path / ".nk" / "duty", pure.path / ".nk" / "duty", dirs_exist_ok=True)
-                first, later = self.duty_files(tree.path / ".nk" / "duty", name)
-                if self.checks.tests(pure, first or later, duty=True):
-                    return False
-            return True
+            failed = self.checks.tests(pure, sorted({f for n in names for f in tests[n]}))
+            good = {n for n in names if not any(same(k, f) for k in failed for f in tests[n])}
+            if any(not any(same(k, f) for n in names for f in tests[n]) for k in failed):   # it does not say which file
+                good = {n for n in good if not self.checks.tests(pure, tests[n])}
+            with_duty = [n for n in names if n in good and (source / n).is_dir()]
+            if with_duty:
+                shutil.copytree(source, pure.path / ".nk" / "duty", dirs_exist_ok=True)
+                with ThreadPoolExecutor(3) as pool:
+                    good -= {n for n, bad in zip(with_duty, pool.map(fails, with_duty)) if bad}
+            return [n for n in names if n in good]
         finally:
             self.repo.git("checkout", "-q", "--force", target, cwd=pure.path)
             self.repo.git("clean", "-qfd", cwd=pure.path)
@@ -865,6 +878,8 @@ class Engine:
     # -- the newest version that works -------------------------------------------
     def fall_back(self, steps: list[str], why: GiveUp) -> tuple[Tree, str]:
         """Bisect to the last good upstream commit and build there."""
+        if self.deadline - time.time() < 60:
+            raise why
         upstream = next((p for p in why.problems if p.kind == "upstream"), None)
         patchy = [p for p in why.problems if p.patch]
 
